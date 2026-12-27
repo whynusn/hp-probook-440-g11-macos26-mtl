@@ -59,7 +59,7 @@
 
 ### 2.2 IntelXeFB 0.1.8（合并版已构建，未实机验证）
 
-- [ ] 试装 `dist/IntelXeFB-0.1.8.kext`（0.1.8 源码 + 440 补丁 + 还原的 `IntelXeCursorPlan.h`）：验证启动、光标、背光、PSR/DC6、VRR。
+- [ ] 试装 `dist/IntelXeFB-0.1.8.kext`（0.1.8 源码 + 440 补丁 + 还原的 `IntelXeCursorPlan.h`）：`sudo sh scripts/install-intelxefb-018.sh`，回滚 `sudo sh scripts/rollback-intelxefb-018.sh`；验证启动、光标、背光、PSR/DC6、VRR。
 - [ ] **VRR stamp 修复**：0.1.8 的 `IntelXeFBVrrVbl.h`（`intelxefb_vrr_stamp`、`vrr_stamp_late`、`vrrinfo`）+ NMXAccel 0.1.8 的 `vrr_txn`。本机 NMXAccel 已是 0.1.8，但 IntelXeFB 0.1.7 没有 `vrr_stamp`，装上合并版才完整。
 - [ ] **pacing**（`IntelXeFBPacing.h`、`intelxefb_pacing`）、**scaler late detach**（`intelxefb_scaler_late_detach`）、**wa_skip**（`intelxefb_wa_skip`）、**gpuscale**（`intelxefb-gpuscale=1`，opt-in）。
 - ➖ 不适用：`edidhpd`（热插拔 EDID 重读，eDP 内屏无热插拔）、第二 pipe（pipe B，单屏）、multi-head NMXAccel（`nmxheads=1`，单屏）、v0.1.9-test1 的 5120×2880 HiDPI backing（4K 面板才需要）。
