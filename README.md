@@ -82,6 +82,10 @@ HP EC 会在开机和 S0ix 唤醒后把 PL1 17 W / PL2 35 W 写进 MCHBAR `0x59A
 - [`docs/findings.md`](docs/findings.md)：根因分析（GPU 封顶、PL1/PL2、0.1.8、MTL 支持现状、着色器缓存行为）。
 - [`docs/performance.md`](docs/performance.md)：实测数据（错帧率、present 各阶段、着色器编译耗时、系统设置切换耗时）。
 
+### 7. 前期工作（CachyOS 侧，2026-12-25 ~ 12-27）
+
+分区、OpenCore EFI（DSDT 补丁、SSDT-DISP、UEFIGraphicsFB、`_CRS` 修复）、离线安装器 U 盘、macOS 安装、440 0.1.7 驱动栈安装、GRUB 简化（3 项菜单）、内置 EFI 的 FAT32 损坏修复——详见 [`docs/efi-and-boot.md`](docs/efi-and-boot.md)。原始脚本和中间产物在 CachyOS 的 `/home/wangyu/src/hp-xegfx/`（btrfs 分区，macOS 读不了），待下次进 CachyOS 时拷出来补进 `linux/` 目录。
+
 ## 目录
 
 ```
