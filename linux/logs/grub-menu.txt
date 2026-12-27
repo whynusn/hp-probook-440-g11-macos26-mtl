@@ -1,0 +1,21 @@
+== menuentry / submenu lines ==
+35:  menuentry_id_option="--id"
+37:  menuentry_id_option=""
+118:menuentry 'CachyOS Linux' --class cachyos --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-simple-866c2c01-0ddf-4d82-a3f4-9d7d201807b7' {
+130:submenu 'CachyOS Linux 的高级选项' $menuentry_id_option 'gnulinux-advanced-866c2c01-0ddf-4d82-a3f4-9d7d201807b7' {
+131:	menuentry 'CachyOS Linux, with Linux linux-cachyos' --class cachyos --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-linux-cachyos-advanced-866c2c01-0ddf-4d82-a3f4-9d7d201807b7' {
+162:menuentry 'Windows Boot Manager （位于 /dev/nvme0n1p1）' --class windows --class os $menuentry_id_option 'osprober-efi-F301-28A9' {
+175:		menuentry 'UEFI Firmware Settings' $menuentry_id_option 'uefi-firmware' {
+184:  menuentry 'USB NETWORK BOOT:   (EFI BootNext)' --class usb --class os $menuentry_id_option 'efi-bootnext-0000' {
+192:  menuentry 'Wi-Fi IPV4 Network (EFI BootNext)' --class wi_fi --class os $menuentry_id_option 'efi-bootnext-0001' {
+200:  menuentry 'Wi-Fi IPV6 Network (EFI BootNext)' --class wi_fi --class os $menuentry_id_option 'efi-bootnext-0002' {
+208:  menuentry 'IPV4 Network - Realtek PCIe GBE Family Controller (EFI BootNext)' --class ipv --class os $menuentry_id_option 'efi-bootnext-0003' {
+216:  menuentry 'IPV6 Network - Realtek PCIe GBE Family Controller (EFI BootNext)' --class ipv --class os $menuentry_id_option 'efi-bootnext-0004' {
+224:  menuentry 'Windows Boot Manager (EFI BootNext)' --class windows --class os $menuentry_id_option 'efi-bootnext-0005' {
+232:  menuentry 'cachyos (EFI BootNext)' --class cachyos --class os $menuentry_id_option 'efi-bootnext-0006' {
+240:  menuentry 'USB NETWORK BOOT:   (EFI BootNext)' --class usb --class os $menuentry_id_option 'efi-bootnext-0007' {
+248:  menuentry 'USB：   (EFI BootNext)' --class usb___ --class os $menuentry_id_option 'efi-bootnext-0009' {
+275:submenu 'CachyOS Linux snapshots' {
+282:menuentry "macOS (OpenCore)" --class macos {
+
+== total lines: 290 ==

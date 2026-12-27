@@ -1,0 +1,15 @@
+using /dev/sda2
+== [1] compare bs-7z vs p2tree (root) ==
+  sbin/mount_virtiofs (is-link)
+  sbin/newfs_apfs (is-link)
+  System/Cryptexes/OS/usr/lib/swift/libswiftWebKit.dylib (is-link)
+  System/Library/Assets (is-link)
+fixlist written: 3 files
+fixlist: 3 files
+== [2] apply to p2tree ==
+== [3] mount stick and apply ==
+== [4] gate: p2tree vs stick checksum pass (exclude .app) ==
+files still differing: 0
+== [5] dyld cache sha on stick (expect e5f4c3ff1cd2d985d6c3d370aa34a22034f6f815bcc4a2f0a044093e39e7dceb) ==
+f7617685eeb180a78cd5351bb8d470ee39042590be8d8dc07e6ad8e811defbf0  /mnt/usb-p2/System/Library/dyld/dyld_shared_cache_x86_64
+DONE

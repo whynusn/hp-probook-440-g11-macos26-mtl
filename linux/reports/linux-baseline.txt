@@ -1,0 +1,343 @@
+== date
+2026-12-25T22:23:29+08:00
+== os
+NAME="CachyOS Linux"
+PRETTY_NAME="CachyOS"
+ID=cachyos
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;23;147;209"
+Linux voyager 7.3.9-1-cachyos #1 SMP PREEMPT_DYNAMIC Wed, 16 Dec 2026 13:00:43 +0000 x86_64 GNU/Linux
+== dmi
+sys_vendor: HP
+product_name: HP ProBook 460 16 inch G11 Notebook PC
+product_version: SBKPF
+board_name: 8C84
+product_sku: A2LV3PC#AB2
+bios_version: W72 Ver. 01.03.04
+bios_date: 09/06/2024
+== cpu
+Architecture:                            x86_64
+CPU(s):                                  18
+On-line CPU(s) list:                     0-17
+Model name:                              Intel(R) Core(TM) Ultra 5 125H
+Thread(s) per core:                      2
+Core(s) per socket:                      14
+Socket(s):                               1
+CPU(s) scaling MHz:                      49%
+== mem
+               total        used        free      shared  buff/cache   available
+Mem:            30Gi        18Gi       4.7Gi         9Gi        17Gi        12Gi
+Swap:           60Gi       4.3Gi        56Gi
+== disk
+NAME          SIZE TYPE FSTYPE LABEL MOUNTPOINT
+nvme0n1     953.9G disk              
+├─nvme0n1p1     1G part vfat         /boot/efi
+├─nvme0n1p2    16M part              
+├─nvme0n1p3   300G part ntfs   系统  
+├─nvme0n1p4 622.9G part btrfs        /var/cache
+└─nvme0n1p5    30G part swap         [SWAP]
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p4  623G  409G  210G  67% /
+/dev/nvme0n1p4  623G  409G  210G  67% /home
+== cmdline
+BOOT_IMAGE=/@/boot/vmlinuz-linux-cachyos root=UUID=866c2c01-0ddf-4d82-a3f4-9d7d201807b7 rw rootflags=subvol=@ nowatchdog nvme_load=YES zswap.enabled=0 splash loglevel=3 quiet intel_iommu=on iommu=pt i915.enable_guc=3 i915.max_vfs=7 module_blacklist=xe
+== secureboot
+   6   0   0   0   0
+== mem_sleep
+[s2idle]
+== efibootmgr
+BootCurrent: 0006
+Timeout: 0 seconds
+BootOrder: 0009,0006,0005,0001,0002,0003,0004,0000,0007
+Boot0000  USB NETWORK BOOT:  	PciRoot(0x0)/Pci(0x0,0x0)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)4eac0881119f594d850ee21a522c59b21b08020049535048
+Boot0001* Wi-Fi IPV4 Network	PciRoot(0x0)/Pci(0x14,0x3)/MAC(d06578c6a494,1)/Wi-Fi(00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)4eac0881119f594d850ee21a522c59b20000000049535048
+Boot0002* Wi-Fi IPV6 Network	PciRoot(0x0)/Pci(0x14,0x3)/MAC(d06578c6a494,1)/Wi-Fi(00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00)/IPv6([::],0,Static,[::],[::],64)4eac0881119f594d850ee21a522c59b20000000049535048
+Boot0003* IPV4 Network - Realtek PCIe GBE Family Controller	PciRoot(0x0)/Pci(0x1c,0x0)/Pci(0x0,0x0)/MAC(246a0e29379b,0)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)4eac0881119f594d850ee21a522c59b20000000049535048
+Boot0004* IPV6 Network - Realtek PCIe GBE Family Controller	PciRoot(0x0)/Pci(0x1c,0x0)/Pci(0x0,0x0)/MAC(246a0e29379b,0)/IPv6([::],0,Static,[::],[::],64)4eac0881119f594d850ee21a522c59b20000000049535048
+Boot0005* Windows Boot Manager	HD(1,GPT,d9653d45-f3ac-4e70-9ef2-fd17ce23366c,0x800,0x200000)/\EFI\Microsoft\Boot\bootmgfw.efi57494e444f5753000100000088000000780000004200430044004f0042004a004500430054003d007b00390064006500610038003600320063002d0035006300640064002d0034006500370030002d0061006300630031002d006600330032006200330034003400640034003700390035007d00000000000100000010000000040000007fff04000400000049535048
+Boot0006* cachyos	HD(1,GPT,d9653d45-f3ac-4e70-9ef2-fd17ce23366c,0x800,0x200000)/\EFI\cachyos\grubx64.efi
+Boot0007  USB NETWORK BOOT:  	PciRoot(0x0)/Pci(0x0,0x0)/IPv6([::],0,Static,[::],[::],0)4eac0881119f594d850ee21a522c59b21b10020049535048
+Boot0009  USB：  	PciRoot(0x0)/Pci(0x14,0x0)4eac0881119f594d850ee21a522c59b20b80010049535048
+== lspci
+00:00.0 Host bridge [0600]: Intel Corporation Device [8086:7d14] (rev 04)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: igen6_edac
+	Kernel modules: igen6_edac
+00:02.0 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:02.1 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: vfio-pci
+	Kernel modules: i915, xe
+00:02.2 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:02.3 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:02.4 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:02.5 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:02.6 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:02.7 VGA compatible controller [0300]: Intel Corporation Meteor Lake-P [Intel Arc Graphics] [8086:7d55] (rev 08)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+00:04.0 Signal processing controller [1180]: Intel Corporation Core Ultra 200H/200V Series Processors Dynamic Tuning Technology (DTT) [8086:7d03] (rev 04)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: proc_thermal_pci
+	Kernel modules: processor_thermal_device_pci
+00:06.0 PCI bridge [0604]: Intel Corporation Meteor Lake-H/U PCIe Root Port #9 [8086:7e4d] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: pcieport
+	Kernel modules: shpchp
+00:08.0 System peripheral [0880]: Intel Corporation Meteor Lake-P Gaussian & Neural-Network Accelerator [8086:7e4c] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+00:0a.0 Signal processing controller [1180]: Intel Corporation Core Ultra 200H/200V Series Processors Platform Monitoring Technology (PMT) [8086:7d0d] (rev 01)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel_vsec
+	Kernel modules: intel_vsec
+00:0b.0 Processing accelerators [1200]: Intel Corporation Core Ultra 200H/200V Series Processors NPU [8086:7d1d] (rev 04)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel_vpu
+	Kernel modules: intel_vpu
+00:0d.0 USB controller [0c03]: Intel Corporation Core Ultra 200 Series Processors USB xHCI [8086:7ec0] (rev 02)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: xhci_hcd
+	Kernel modules: xhci_pci
+00:14.0 USB controller [0c03]: Intel Corporation Meteor Lake-P USB 3.2 Gen 2x1 xHCI Host Controller [8086:7e7d] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: xhci_hcd
+	Kernel modules: xhci_pci
+00:14.2 RAM memory [0500]: Intel Corporation Meteor Lake-H/U Shared SRAM [8086:7e7f] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel_pmc_ssram_telemetry
+	Kernel modules: intel_pmc_ssram_telemetry
+00:14.3 Network controller [0280]: Intel Corporation Meteor Lake PCH CNVi WiFi [8086:7e40] (rev 20)
+	Subsystem: Intel Corporation Wi-Fi 6E AX211 160MHz [8086:0094]
+	Kernel driver in use: iwlwifi
+	Kernel modules: iwlwifi
+00:15.0 Serial bus controller [0c80]: Intel Corporation Meteor Lake-P Serial IO I2C Controller #0 [8086:7e78] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel-lpss
+	Kernel modules: intel_lpss_pci
+00:16.0 Communication controller [0780]: Intel Corporation Meteor Lake-P CSME HECI #1 [8086:7e70] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: mei_me
+	Kernel modules: mei_me
+00:1c.0 PCI bridge [0604]: Intel Corporation Device [8086:7e3c] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: pcieport
+	Kernel modules: shpchp
+00:1e.0 Communication controller [0780]: Intel Corporation Meteor Lake-P Serial IO UART Controller #0 [8086:7e25] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel-lpss
+	Kernel modules: intel_lpss_pci
+00:1e.2 Serial bus controller [0c80]: Intel Corporation Meteor Lake-P Serial IO SPI Controller #0 [8086:7e27] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel-lpss
+	Kernel modules: intel_lpss_pci
+00:1f.0 ISA bridge [0601]: Intel Corporation Meteor Lake-H eSPI Controller [8086:7e02] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+00:1f.3 Multimedia audio controller [0401]: Intel Corporation Meteor Lake-P HD Audio Controller [8086:7e28] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: sof-audio-pci-intel-mtl
+	Kernel modules: snd_sof_pci_intel_mtl, snd_hda_intel
+00:1f.4 SMBus [0c05]: Intel Corporation Meteor Lake-P SMBus Controller [8086:7e22] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: i801_smbus
+	Kernel modules: i2c_i801
+00:1f.5 Serial bus controller [0c80]: Intel Corporation Meteor Lake-P SPI Controller [8086:7e23] (rev 20)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: intel-spi
+	Kernel modules: spi_intel_pci
+01:00.0 Non-Volatile memory controller [0108]: KIOXIA Corporation NVMe SSD Controller BG5 (DRAM-less) [1e0f:000c]
+	Subsystem: KIOXIA Corporation Device [1e0f:0001]
+	Kernel driver in use: nvme
+	Kernel modules: nvme
+02:00.0 Ethernet controller [0200]: Realtek Semiconductor Co., Ltd. RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller [10ec:8168] (rev 15)
+	Subsystem: Hewlett-Packard Company Device [103c:8c84]
+	Kernel driver in use: r8169
+	Kernel modules: r8169
+== edid
+edid-decode (hex):
+
+00 ff ff ff ff ff ff 00 09 e5 bc 0b 00 00 00 00
+2c 20 01 04 a5 22 16 78 03 ee 95 a3 54 4c 99 26
+0f 50 54 00 00 00 01 01 01 01 01 01 01 01 01 01
+01 01 01 01 01 01 fd d7 00 a0 a0 40 5e 60 30 20
+36 00 59 d7 10 00 00 1a ff 6b 00 a0 a0 40 5e 60
+30 20 36 00 59 d7 10 00 00 1a 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02
+00 0d 28 ff 0a 3c c8 23 0f 30 c8 00 00 00 01 77
+
+70 20 79 02 00 25 01 09 d9 6f 08 d9 6f 08 30 78
+80 81 00 10 6f 1a 00 00 03 01 30 78 00 00 60 4a
+60 4a 78 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 dc 90
+
+----------------
+
+Block 0, Base EDID:
+  EDID Structure Version & Revision: 1.4
+  Vendor & Product Identification:
+    Manufacturer: BOE
+    Model: 3004
+    Made in: week 44 of 2022
+  Basic Display Parameters & Features:
+    Digital display
+    Bits per primary color channel: 8
+    DisplayPort interface
+    Maximum image size: 34 cm x 22 cm
+    Gamma: 2.20
+    Supported color formats: RGB 4:4:4
+    First detailed timing includes the native pixel format and preferred refresh rate
+    Display supports continuous frequencies
+  Color Characteristics:
+    Red  : 0.6396, 0.3300
+    Green: 0.2998, 0.5996
+    Blue : 0.1503, 0.0595
+    White: 0.3134, 0.3291
+  Established Timings I & II: none
+  Standard Timings: none
+  Detailed Timing Descriptors:
+    DTD 1:  2560x1600  120.001823 Hz  16:10   203.283 kHz    552.930000 MHz (345 mm x 215 mm)
+                 Hfront   48 Hsync  32 Hback   80 Hpol P
+                 Vfront    3 Vsync   6 Vback   85 Vpol N
+    DTD 2:  2560x1600   60.001997 Hz  16:10   101.643 kHz    276.470000 MHz (345 mm x 215 mm)
+                 Hfront   48 Hsync  32 Hback   80 Hpol P
+                 Vfront    3 Vsync   6 Vback   85 Vpol N
+    Empty Descriptor
+    Manufacturer-Specified Display Descriptor (0x02): 00 02 00 0d 28 ff 0a 3c c8 23 0f 30 c8 00 00 00 '....(..<.#.0....'
+  Extension blocks: 1
+Checksum: 0x77
+
+----------------
+
+Block 1, DisplayID Extension Block:
+  Version: 2.0
+  Extension Count: 0
+  Display Product Primary Use Case: None of the listed primary use cases; generic display
+  Dynamic Video Timing Range Limits Data Block:
+    Minimum Pixel Clock: 552922 kHz
+    Maximum Pixel Clock: 552922 kHz
+    Minimum Vertical Refresh Rate: 48 Hz
+    Maximum Vertical Refresh Rate: 120 Hz
+    Seamless Dynamic Video Timing Support: Yes
+  CTA-861 DisplayID Data Block:
+  Vendor-Specific Data Block (AMD), OUI 00-00-1A:
+    Version: 3
+    Feature Caps: 0x01
+    Minimum Refresh Rate: 48 Hz
+    Maximum Refresh Rate: 120 Hz
+    Flags 1.x: 0x00
+    Flags 2.x: 0x00
+    Maximum luminance: 96 (400.000 cd/m^2)
+    Minimum luminance: 74 (0.337 cd/m^2)
+    Unknown: 0x60 0x4a
+  Checksum: 0xdc
+== audio codecs
+-- /proc/asound/card0/codec#0
+Codec: Realtek ALC236
+Vendor Id: 0x10ec0236
+Subsystem Id: 0x103c8c8e
+-- /proc/asound/card0/codec#2
+Codec: Intel Meteor Lake HDMI
+Vendor Id: 0x8086281d
+Subsystem Id: 0x80860101
+== power
+AC
+BAT0
+apple_mfi_fastcharge_3-7
+POWER_SUPPLY_NAME=BAT0
+POWER_SUPPLY_CYCLE_COUNT=204
+POWER_SUPPLY_ENERGY_FULL_DESIGN=56047000
+POWER_SUPPLY_ENERGY_FULL=44837000
+POWER_SUPPLY_MODEL_NAME=Primary
+POWER_SUPPLY_MANUFACTURER=Hewlett-Packard
+== input
+N: Name="ELAN07E3:00 04F3:32F5 Mouse"
+P: Phys=i2c-ELAN07E3:00
+N: Name="ELAN07E3:00 04F3:32F5 Touchpad"
+P: Phys=i2c-ELAN07E3:00
+== usb
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub
+Bus 003 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 003 Device 002: ID 30c9:00c1 Luxvisions Innotech Limited HP 5MP Camera
+Bus 003 Device 003: ID 214b:7250 Huasheng Electronics USB2.0 HUB
+Bus 003 Device 004: ID 8087:0033 Intel Corp. AX211 Bluetooth
+Bus 003 Device 005: ID 24ae:4056 Shenzhen Rapoo Technology Co., Ltd. Rapoo Gaming Keyboard 
+Bus 003 Device 006: ID 30fa:0400  USB Optical Mouse 
+Bus 003 Device 007: ID 05ac:12a8 Apple, Inc. iPhone 5/5C/5S/6/SE/7/8/X/XR
+Bus 004 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub
+== i915 dmesg
+== acpi tables
+APIC
+BGRT
+DMAR
+DSDT
+DTPR
+FACP
+FACS
+FPDT
+HPET
+LPIT
+MCFG
+MSDM
+NHLT
+OEM3
+OEML
+PHAT
+RTMA
+SDEV
+SSDT1
+SSDT10
+SSDT11
+SSDT12
+SSDT13
+SSDT14
+SSDT15
+SSDT16
+SSDT17
+SSDT18
+SSDT19
+SSDT2
+SSDT20
+SSDT21
+SSDT22
+SSDT23
+SSDT24
+SSDT25
+SSDT26
+SSDT27
+SSDT28
+SSDT29
+SSDT3
+SSDT4
+SSDT5
+SSDT6
+SSDT7
+SSDT8
+SSDT9
+TPM2
+WSMT
+data
+dynamic

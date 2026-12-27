@@ -84,12 +84,13 @@ HP EC 会在开机和 S0ix 唤醒后把 PL1 17 W / PL2 35 W 写进 MCHBAR `0x59A
 
 ### 7. 前期工作（CachyOS 侧，2026-12-25 ~ 12-27）
 
-分区、OpenCore EFI（DSDT 补丁、SSDT-DISP、UEFIGraphicsFB、`_CRS` 修复）、离线安装器 U 盘、macOS 安装、440 0.1.7 驱动栈安装、GRUB 简化（3 项菜单）、内置 EFI 的 FAT32 损坏修复——详见 [`docs/efi-and-boot.md`](docs/efi-and-boot.md)。原始脚本和中间产物在 CachyOS 的 `/home/wangyu/src/hp-xegfx/`（btrfs 分区，macOS 读不了），待下次进 CachyOS 时拷出来补进 `linux/` 目录。
+分区、OpenCore EFI（DSDT 补丁、SSDT-DISP、UEFIGraphicsFB、`_CRS` 修复）、离线安装器 U 盘、macOS 安装、440 0.1.7 驱动栈安装、GRUB 简化（3 项菜单）、内置 EFI 的 FAT32 损坏修复——详见 [`docs/efi-and-boot.md`](docs/efi-and-boot.md)。原始文件已从 CachyOS 的 btrfs 分区 `/home/wangyu/src/hp-xegfx/` 只读提取到 [`linux/`](linux/)：`PLAN.md`、`rounds/`（round-00 ~ round-27）、`scripts/`（41 个脚本）、`acpi/`（DSDT 各阶段版本、`SSDT-DISP.dsl`、原始 SSDT）、`reports/`（SysReport、EDID、Linux 基线）、`logs/`。大块安装器暂存目录和含序列号的 `config.plist`/OpenCore 日志/SMBIOS dump 未收录，见 [`linux/README.md`](linux/README.md)。
 
 ## 目录
 
 ```
 docs/                 诊断、性能、0.1.8 升级说明
+linux/                前期 CachyOS 侧工作：PLAN、rounds、脚本、DSDT/SSDT、SysReport、日志
 scripts/              安装/回滚/修复/GRUB/诊断/tune.sh/LaunchDaemon
 patches/HybridPM/     HybridPM MCHBAR PL1/PL2 守护源码补丁
 patches/IntelXeFB-0.1.8/  IntelXeFB 0.1.8 + 440 合并补丁与还原头文件

@@ -1,0 +1,124 @@
+== /boot/efi/EFI ==
+total 24
+drwx------ 6 root root 4096 Aug 21 12:29 .
+drwx------ 8 root root 4096 Jan  1  1970 ..
+drwx------ 2 root root 4096 Aug 16  2025 Boot
+drwx------ 4 root root 4096 Aug 21 12:29 Microsoft
+drwx------ 6 root root 4096 Dec 26 23:36 OC
+drwx------ 2 root root 4096 Aug 17  2025 cachyos
+== /boot/efi/EFI/OC ==
+total 1168
+drwx------  6 root root   4096 Dec 26 23:36 .
+drwx------  6 root root   4096 Aug 21 12:29 ..
+drwx------  2 root root   4096 Dec 26 23:36 ACPI
+drwx------  2 root root   4096 Dec 26 23:36 Drivers
+drwx------ 30 root root   4096 Dec 28  2026 Kexts
+-rwx------  1 root root 892928 Dec 26 00:50 OpenCore.efi
+drwx------  2 root root   4096 Dec 26 23:36 Tools
+-rwx------  1 root root  34560 Dec 27 16:50 config-full.plist
+-rwx------  1 root root  34544 Dec 27 16:50 config-install.plist
+-rwx------  1 root root  37202 Dec 28  2026 config.plist
+-rwx------  1 root root  20159 Dec 26 00:50 config.plist.bak-before-dsdt
+-rwx------  1 root root  21264 Dec 26 02:10 config.plist.bak-before-ec
+-rwx------  1 root root  21593 Dec 26 02:21 config.plist.bak-before-ecenabler
+-rwx------  1 root root  19461 Dec 26 00:50 config.plist.bak-before-madt
+-rwx------  1 root root  34565 Dec 26 18:51 config.plist.bak-r21
+-rwx------  1 root root  33927 Dec 26 19:07 config.plist.bak-r22
+== Kexts ==
+total 120
+drwx------ 30 root root 4096 Dec 28  2026 .
+drwx------  6 root root 4096 Dec 26 23:36 ..
+drwx------  3 root root 4096 Dec 26 23:36 AppleALC.kext
+drwx------  3 root root 4096 Dec 28  2026 BTLEAdvFixup-Tahoe.kext
+drwx------  3 root root 4096 Dec 28  2026 BlueToolFixup.kext
+drwx------  3 root root 4096 Dec 26 23:36 BrightnessKeys.kext
+drwx------  3 root root 4096 Dec 26 23:36 ECEnabler.kext
+drwx------  3 root root 4096 Dec 28  2026 ForbiddenItlwm.kext
+drwx------  3 root root 4096 Dec 28  2026 HybridPM.kext
+drwx------  3 root root 4096 Dec 28  2026 HybridPM.kext.bak
+drwx------  3 root root 4096 Dec 28  2026 IntelBluetoothFirmware.kext
+drwx------  3 root root 4096 Dec 26 23:36 IntelSSTDMIC.kext
+drwx------  3 root root 4096 Dec 26 23:36 IntelXe.kext
+drwx------  3 root root 4096 Dec 26 23:36 IntelXeFB.kext
+drwx------  3 root root 4096 Dec 26 23:36 Lilu.kext
+drwx------  3 root root 4096 Dec 26 23:36 NVMeFix.kext
+drwx------  3 root root 4096 Dec 26 23:36 RealtekRTL8111.kext
+drwx------  3 root root 4096 Dec 26 23:36 RestrictEvents.kext
+drwx------  3 root root 4096 Dec 26 23:36 SMCBatteryManager.kext
+drwx------  3 root root 4096 Dec 26 23:36 SMCProcessor.kext
+drwx------  3 root root 4096 Dec 26 23:36 SMCSuperIO.kext
+drwx------  3 root root 4096 Dec 26 23:36 SimpleHDA.kext
+drwx------  3 root root 4096 Dec 26 23:36 UEFIGraphicsFB.kext
+drwx------  3 root root 4096 Dec 26 23:36 USBToolBox.kext
+drwx------  3 root root 4096 Dec 26 23:36 UTBMap.kext
+drwx------  3 root root 4096 Dec 26 23:36 VirtualSMC.kext
+drwx------  3 root root 4096 Dec 26 23:36 VoodooI2C.kext
+drwx------  3 root root 4096 Dec 26 23:36 VoodooI2CHID.kext
+drwx------  3 root root 4096 Dec 26 23:36 VoodooPS2Controller.kext
+drwx------  3 root root 4096 Dec 26 23:36 _ugfb
+== VoodooPS2Controller.kext tree ==
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/MacOS
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/MacOS/VoodooPS2Controller
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/MacOS
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/MacOS/VoodooInput
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/_CodeSignature
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/_CodeSignature/CodeResources
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooInput.kext/Contents/Info.plist
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000/Contents
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000/Contents/MacOS
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000/Contents/MacOS/VoodooPS2Keyboard
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000/Contents/Info.plist
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Mouse.kext
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Mouse.kext/Contents
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Mouse.kext/Contents/MacOS
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Mouse.kext/Contents/MacOS/VoodooPS2Mouse
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Mouse.kext/Contents/Info.plist
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Trackpad.kext
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Trackpad.kext/Contents
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Trackpad.kext/Contents/MacOS
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Trackpad.kext/Contents/MacOS/VoodooPS2Trackpad
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Trackpad.kext/Contents/Info.plist
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/Info.plist
+== VoodooPS2Keyboard Info.plist stat ==
+stat: cannot statx '/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Keyboard.kext/Contents/Info.plist': No such file or directory
+== config.plist sha256 ==
+1e725c89bdfc6ea70ad8b01178a1897341a1d7fb86499598a37b3451abb4679b  /boot/efi/EFI/OC/config.plist
+== config Kernel>Add ==
+ON  Lilu.kext | Contents/Info.plist | Contents/MacOS/Lilu
+ON  HybridPM.kext | Contents/Info.plist | Contents/MacOS/HybridPM
+ON  NVMeFix.kext | Contents/Info.plist | Contents/MacOS/NVMeFix
+ON  VirtualSMC.kext | Contents/Info.plist | Contents/MacOS/VirtualSMC
+ON  IntelXe.kext | Contents/Info.plist | Contents/MacOS/IntelXe
+ON  ECEnabler.kext | Contents/Info.plist | Contents/MacOS/ECEnabler
+off UEFIGraphicsFB.kext | Contents/Info.plist | Contents/MacOS/UEFIGraphicsFB
+ON  VoodooPS2Controller.kext | Contents/Info.plist | Contents/MacOS/VoodooPS2Controller
+ON  VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Keyboard.kext | Contents/Info.plist | Contents/MacOS/VoodooPS2Keyboard
+ON  RealtekRTL8111.kext | Contents/Info.plist | Contents/MacOS/RealtekRTL8111
+ON  RestrictEvents.kext | Contents/Info.plist | Contents/MacOS/RestrictEvents
+ON  IntelBluetoothFirmware.kext | Contents/Info.plist | Contents/MacOS/IntelBluetoothFirmware
+ON  BlueToolFixup.kext | Contents/Info.plist | Contents/MacOS/BlueToolFixup
+ON  BTLEAdvFixup-Tahoe.kext | Contents/Info.plist | Contents/MacOS/BTLEAdvFixup
+ON  ForbiddenItlwm.kext | Contents/Info.plist | Contents/MacOS/ForbiddenItlwm
+ON  AppleALC.kext | Contents/Info.plist | Contents/MacOS/AppleALC
+ON  SimpleHDA.kext | Contents/Info.plist | Contents/MacOS/SimpleHDA
+ON  USBToolBox.kext | Contents/Info.plist | Contents/MacOS/USBToolBox
+ON  UTBMap.kext | Contents/Info.plist | 
+ON  SMCBatteryManager.kext | Contents/Info.plist | Contents/MacOS/SMCBatteryManager
+ON  SMCProcessor.kext | Contents/Info.plist | Contents/MacOS/SMCProcessor
+ON  SMCSuperIO.kext | Contents/Info.plist | Contents/MacOS/SMCSuperIO
+ON  IntelSSTDMIC.kext | Contents/Info.plist | Contents/MacOS/IntelSSTDMIC
+ON  BrightnessKeys.kext | Contents/Info.plist | Contents/MacOS/BrightnessKeys
+ON  VoodooI2C.kext/Contents/PlugIns/VoodooInput.kext | Contents/Info.plist | Contents/MacOS/VoodooInput
+ON  VoodooI2C.kext/Contents/PlugIns/VoodooI2CServices.kext | Contents/Info.plist | Contents/MacOS/VoodooI2CServices
+ON  VoodooI2C.kext/Contents/PlugIns/VoodooGPIO.kext | Contents/Info.plist | Contents/MacOS/VoodooGPIO
+ON  VoodooI2C.kext | Contents/Info.plist | Contents/MacOS/VoodooI2C
+ON  VoodooI2CHID.kext | Contents/Info.plist | Contents/MacOS/VoodooI2CHID
+== boot-args ==
+keepsyms=1 -v debug=0x100 alcid=68 amfi=0x80 ipc_control_port_options=0 -xcpm_ipi -vi2c-force-polling -intelxe_allow_mtl -nmxkeepmetal nmxgamma=1 intelxefb_hidpi=1 intelxe_surfvram=2 -intelxe_nogsc -btleadv -btleadvnodupfilter -itlawdlamsdurx -itlawdlamsdutx -itlwmwpa3 itlwm_he=1 itlwm_cc=CN -itlwmlidwake
+DONE

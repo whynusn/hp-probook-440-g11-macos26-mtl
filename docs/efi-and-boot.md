@@ -55,6 +55,6 @@
 - 从 macOS 往内置盘 EFI 拷文件时 FAT32 写坏过：`fsck_msdos` 把两个 kext 目录改名成 `FSCK0000.000`，OC 读不到 `VoodooPS2Keyboard.kext/Contents/Info.plist` 就停机（Halting on critical error）。已改回：`VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000` → `VoodooPS2Keyboard.kext`，`VoodooI2C.kext/Contents/PlugIns/FSCK0000.000` → `VoodooI2CServices.kext`。
 - 后来把 U 盘 `EFI/OC` 整个复制到内置盘 `EFI/OC`（不覆盖 `EFI/BOOT`、`EFI/cachyos`、`EFI/Microsoft`），GRUB 的 `macOS (OpenCore)` 项 chainload 它。
 
-## 8. 待补
+## 8. 原始文件
 
-- `hp-xegfx/` 整棵树（`scripts/`、`work/dsdt/DSDT.dsl`、`work/acpi-build/work/SSDT-DISP.dsl`、`rounds/round-*.md`、`PLAN.md`）还在 CachyOS 的 btrfs 分区里。下次进 CachyOS 时把它拷到 U 盘（FAT32）或 Windows 分区，再补进本仓库的 `linux/` 目录。
+`hp-xegfx/` 里的 `PLAN.md`、`rounds/`、`scripts/`、`acpi/`（DSDT 各阶段版本、`SSDT-DISP.dsl`、原始 SSDT）、`reports/`（SysReport、EDID、Linux 基线）和 `logs/` 已从 CachyOS 的 btrfs 分区只读提取到本仓库的 [`linux/`](../linux/) 目录（见 [`linux/README.md`](../linux/README.md)）。大块安装器暂存目录和含序列号的 `config.plist`、OpenCore 日志、SMBIOS dump 未收录。

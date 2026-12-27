@@ -1,0 +1,103 @@
+01. Serial bus controller - SMBus controller
+    Vendor ID: 0x8086, Device ID: 0x7E22, RevisionID: 0x20, ClassCode: 0x0C0500, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+
+02. Unknown class
+    Vendor ID: 0xFFFF, Device ID: 0xFFFF, RevisionID: 0xFF, ClassCode: 0xFFFFFF, SubsystemVendorID: 0xFFFF, SubsystemID: 0xFFFF
+    DevicePath: AcpiEx(@@@0000,@@@0000,0x0,INTC10E7,<null string>,<null string>)
+
+03. Unknown class
+    Vendor ID: 0xFFFF, Device ID: 0xFFFF, RevisionID: 0xFF, ClassCode: 0xFFFFFF, SubsystemVendorID: 0xFFFF, SubsystemID: 0xFFFF
+    DevicePath: AcpiEx(@@@0000,@@@0000,0x1,INTC10E7,<null string>,<null string>)
+
+04. Unknown class
+    Vendor ID: 0xFFFF, Device ID: 0xFFFF, RevisionID: 0xFF, ClassCode: 0xFFFFFF, SubsystemVendorID: 0xFFFF, SubsystemID: 0xFFFF
+    DevicePath: AcpiEx(@@@0000,@@@0000,0x0,INTC10E8,<null string>,<null string>)
+
+05. Bridge device - Host bridge
+    Vendor ID: 0x8086, Device ID: 0x7D14, RevisionID: 0x04, ClassCode: 0x060000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x0,0x0)
+
+06. Display controller - VGA-compatible controller
+    Vendor ID: 0x8086, Device ID: 0x7D55, RevisionID: 0x08, ClassCode: 0x030000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x2,0x0)
+
+07. Data acquisition and signal processing controller - Other data acquisition/signal processing controller
+    Vendor ID: 0x8086, Device ID: 0x7D03, RevisionID: 0x04, ClassCode: 0x118000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x4,0x0)
+
+08. Bridge device - PCI-to-PCI bridge
+    Vendor ID: 0x8086, Device ID: 0x7E4D, RevisionID: 0x20, ClassCode: 0x060400
+    DevicePath: PciRoot(0x0)/Pci(0x6,0x0)
+
+09. Mass storage controller - NVM Express I/O controller
+    Vendor ID: 0x1E0F, Device ID: 0x000C, RevisionID: 0x00, ClassCode: 0x010802, SubsystemVendorID: 0x1E0F, SubsystemID: 0x0001
+    DevicePath: PciRoot(0x0)/Pci(0x6,0x0)/Pci(0x0,0x0)
+
+10. Base system peripheral - Other system peripheral
+    Vendor ID: 0x8086, Device ID: 0x7E4C, RevisionID: 0x20, ClassCode: 0x088000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x8,0x0)
+
+11. Data acquisition and signal processing controller - Other data acquisition/signal processing controller
+    Vendor ID: 0x8086, Device ID: 0x7D0D, RevisionID: 0x01, ClassCode: 0x118000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0xA,0x0)
+
+12. Processing accelerator
+    Vendor ID: 0x8086, Device ID: 0x7D1D, RevisionID: 0x04, ClassCode: 0x120000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0xB,0x0)
+
+13. Serial bus controller - Universal Serial Bus xHCI controller
+    Vendor ID: 0x8086, Device ID: 0x7EC0, RevisionID: 0x02, ClassCode: 0x0C0330, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0xD,0x0)
+
+14. Serial bus controller - Universal Serial Bus xHCI controller
+    Vendor ID: 0x8086, Device ID: 0x7E7D, RevisionID: 0x20, ClassCode: 0x0C0330, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x14,0x0)
+
+15. Memory controller - RAM controller
+    Vendor ID: 0x8086, Device ID: 0x7E7F, RevisionID: 0x20, ClassCode: 0x050000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x14,0x2)
+
+16. Network controller - Other network controller
+    Vendor ID: 0x8086, Device ID: 0x7E40, RevisionID: 0x20, ClassCode: 0x028000, SubsystemVendorID: 0x8086, SubsystemID: 0x0094
+    DevicePath: PciRoot(0x0)/Pci(0x14,0x3)
+
+17. Serial bus controller - Other serial bus controller
+    Vendor ID: 0x8086, Device ID: 0x7E78, RevisionID: 0x20, ClassCode: 0x0C8000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x15,0x0)
+
+18. Simple communications controller - Other communications device
+    Vendor ID: 0x8086, Device ID: 0x7E70, RevisionID: 0x20, ClassCode: 0x078000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x16,0x0)
+
+19. Bridge device - PCI-to-PCI bridge
+    Vendor ID: 0x8086, Device ID: 0x7E3C, RevisionID: 0x20, ClassCode: 0x060400
+    DevicePath: PciRoot(0x0)/Pci(0x1C,0x0)
+
+20. Network controller - Ethernet controller
+    Vendor ID: 0x10EC, Device ID: 0x8168, RevisionID: 0x15, ClassCode: 0x020000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1C,0x0)/Pci(0x0,0x0)
+
+21. Simple communications controller - Other communications device
+    Vendor ID: 0x8086, Device ID: 0x7E25, RevisionID: 0x20, ClassCode: 0x078000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1E,0x0)
+
+22. Serial bus controller - Other serial bus controller
+    Vendor ID: 0x8086, Device ID: 0x7E27, RevisionID: 0x20, ClassCode: 0x0C8000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1E,0x2)
+
+23. Bridge device - ISA bridge
+    Vendor ID: 0x8086, Device ID: 0x7E02, RevisionID: 0x20, ClassCode: 0x060100, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1F,0x0)
+
+24. Multimedia controller - Audio device
+    Vendor ID: 0x8086, Device ID: 0x7E28, RevisionID: 0x20, ClassCode: 0x040100, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1F,0x3)
+
+25. Serial bus controller - SMBus controller
+    Vendor ID: 0x8086, Device ID: 0x7E22, RevisionID: 0x20, ClassCode: 0x0C0500, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1F,0x4)
+
+26. Serial bus controller - Other serial bus controller
+    Vendor ID: 0x8086, Device ID: 0x7E23, RevisionID: 0x20, ClassCode: 0x0C8000, SubsystemVendorID: 0x103C, SubsystemID: 0x8C84
+    DevicePath: PciRoot(0x0)/Pci(0x1F,0x5)
+

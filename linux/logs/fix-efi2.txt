@@ -1,0 +1,50 @@
+== internal PlugIns ==
+total 20
+drwx------ 5 root root 4096 Dec 26 23:36 .
+drwx------ 4 root root 4096 Dec 26 23:36 ..
+drwx------ 3 root root 4096 Dec 26 23:36 FSCK0000.000
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooGPIO.kext
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooInput.kext
+== FSCK dir Info.plist id ==
+/boot/efi/EFI/OC/Kexts/VoodooI2C.kext/Contents/PlugIns/FSCK0000.000/Contents/Info.plist -> com.alexandred.VoodooI2CServices
+== rename by bundle id ==
+bundle id: com.alexandred.VoodooI2CServices -> name: VoodooI2CServices.kext
+renamed to VoodooI2CServices.kext
+== after ==
+total 20
+drwx------ 5 root root 4096 Dec 28 00:00 .
+drwx------ 4 root root 4096 Dec 26 23:36 ..
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooGPIO.kext
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooI2CServices.kext
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooInput.kext
+== remaining FSCK entries ==
+== sanity: all Kernel>Add kext plists exist? ==
+OK  Lilu.kext
+OK  HybridPM.kext
+OK  NVMeFix.kext
+OK  VirtualSMC.kext
+OK  IntelXe.kext
+OK  ECEnabler.kext
+OK  VoodooPS2Controller.kext
+OK  VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Keyboard.kext
+OK  RealtekRTL8111.kext
+OK  RestrictEvents.kext
+OK  IntelBluetoothFirmware.kext
+OK  BlueToolFixup.kext
+OK  BTLEAdvFixup-Tahoe.kext
+OK  ForbiddenItlwm.kext
+OK  AppleALC.kext
+OK  SimpleHDA.kext
+OK  USBToolBox.kext
+OK  UTBMap.kext
+OK  SMCBatteryManager.kext
+OK  SMCProcessor.kext
+OK  SMCSuperIO.kext
+OK  IntelSSTDMIC.kext
+OK  BrightnessKeys.kext
+OK  VoodooI2C.kext/Contents/PlugIns/VoodooInput.kext
+OK  VoodooI2C.kext/Contents/PlugIns/VoodooI2CServices.kext
+OK  VoodooI2C.kext/Contents/PlugIns/VoodooGPIO.kext
+OK  VoodooI2C.kext
+OK  VoodooI2CHID.kext
+DONE

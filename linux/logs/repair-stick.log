@@ -1,0 +1,88 @@
+== [0] source sha (expect f348bd397eaa927a5472227ae8d5ed25172f56f6) ==
+sha256sum: '/home/wangyu/src/hp-xegfx/work/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg': No such file or directory
+== [1] corrupt-region diagnosis (first 30 diffs) ==
+diff@0 (0.00 GB) src='/home/wangyu/src/hp-xegfx/work/Install dst=macOS
+== [2] re-copy ==
+cp: cannot stat '/home/wangyu/src/hp-xegfx/work/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg': No such file or directory
+stat: cannot statx '/mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg': No such file or directory
+copy exit=0 size:  (expect 18364018047)
+== [3] verify dmg ==
+sha256sum: '/mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg': No such file or directory
+== [4] full-tree checksum compare/fix (reads both sides, ~15-20 min) ==
+skipping non-regular file ".VolumeIcon.icns"
+skipping non-regular file "Library"
+skipping non-regular file "Users"
+skipping non-regular file "cores"
+skipping non-regular file "etc"
+skipping non-regular file "opt"
+skipping non-regular file "private"
+skipping non-regular file "tmp"
+skipping non-regular file "var"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/IAESD.framework"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Frameworks"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/OSInstallerSetup"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/IAESD"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IABridgeOSInstall.framework/IABridgeOSInstall"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IABridgeOSInstall.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IABridgeOSInstall.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAInstallerUtilities.framework/IAInstallerUtilities"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAInstallerUtilities.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAInstallerUtilities.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAMiniSoftwareUpdate.framework/IAMiniSoftwareUpdate"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAMiniSoftwareUpdate.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAMiniSoftwareUpdate.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAOSPersonalization.framework/IAOSPersonalization"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAOSPersonalization.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAOSPersonalization.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAPackageKit.framework/IAPackageKit"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAPackageKit.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/IAESD.framework/Versions/A/Frameworks/IAPackageKit.framework/Versions/Current"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/OSInstallerSetupInternal.framework/OSInstallerSetupInternal"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/OSInstallerSetupInternal.framework/Resources"
+skipping non-regular file "Install macOS Tahoe.app/Contents/Frameworks/OSInstallerSetup.framework/Versions/A/Frameworks/OSInstallerSetupInternal.framework/Versions/Current"
+>f+++++++++ Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+skipping non-regular file "System/Cryptexes/OS/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore"
+skipping non-regular file "System/Cryptexes/OS/System/Library/Frameworks/JavaScriptCore.framework/Resources"
+skipping non-regular file "System/Cryptexes/OS/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current"
+skipping non-regular file "System/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Frameworks"
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/BannerView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/BrowserOverlayStackView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/BrowserOverlayStackViewBaseSystem.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/ColumnPreview.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/ColumnView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/FinderView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/GotoWindow.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/ICQBannerView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/ICloudUpgradeView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/IconCollectionGroupHeaderView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/IconCollectionView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/ListView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/LoadingView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/Localizable.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/LocalizableMerged.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/NewFolderWindow.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/SearchCriteriaSheet.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/SearchForSlice.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/SearchScopeSlice.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/SidebarView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/SlicesAttributeNameOverrides.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/SlicesStrings.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/TagColumnTableView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/TagSuggestionsView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ro.lproj/TaggingPopoverContentView.strings": Input/output error (5)
+rsync: [generator] recv_generator: failed to stat "/mnt/usb-p2/System/Library/PrivateFrameworks/FinderKit.framework/Versions/A/Resources/ru.lproj/AirDropLegacyModePopoverView.strings": Input/output error (5)
+rsync: [generator] recv_generator: mkdir "/mnt/usb-p2/System/Library/PrivateFrameworks/IPConfiguration.framework/Versions/A/XPCServices/IPConfigurationHelper.xpc" failed: Input/output error (5)
+*** Skipping any contents from this failed directory ***
+rsync: [generator] recv_generator: mkdir "/mnt/usb-p2/System/Library/PrivateFrameworks/IconFoundation.framework/Versions" failed: Input/output error (5)
+*** Skipping any contents from this failed directory ***
+rsync: [generator] recv_generator: mkdir "/mnt/usb-p2/System/Library/PrivateFrameworks/IconRendering.framework/Versions" failed: Input/output error (5)
+*** Skipping any contents from this failed directory ***
+rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1416) [sender=3.5.2-g41bbd895]
+mismatched files fixed: 48
+== [5] final dmg sha ==
+72d8b6820595dc36ac27f43511c3b881dccb10b38ab60095085f3df9ce37d969  /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+DONE

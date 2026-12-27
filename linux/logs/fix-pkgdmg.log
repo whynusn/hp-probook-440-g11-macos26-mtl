@@ -1,0 +1,12 @@
+Unmounted /dev/sda2.
+== [1] p2tree master: replace dmg with pkg (reflink) ==
+-rw-r--r-- 1 root root 18381960622 Dec 27 14:15 /home/wangyu/src/hp-xegfx/work/p2tree/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+== [2] stick: replace dmg with pkg (18.38GB, ~40 min) ==
+-rw-r--r-- 1 0 0 18381960622 Dec 27 14:57 /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+== [3] chown app tree to root:wheel (match real install) ==
+== [4] verify sha256 (expect 23261873087fcca0432e6ccc293c858ed9ce5d22c528fff801bb1653786fa9ae) ==
+23261873087fcca0432e6ccc293c858ed9ce5d22c528fff801bb1653786fa9ae  /home/wangyu/src/hp-xegfx/work/InstallAssistant-26.7-25G229.pkg
+23261873087fcca0432e6ccc293c858ed9ce5d22c528fff801bb1653786fa9ae  /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+== [5] koly footer check on stick file ==
+00000000: 6b6f 6c79                                koly
+DONE

@@ -1,0 +1,32 @@
+== FSCK* entries under /boot/efi ==
+/boot/efi/EFI/OC/Kexts/VoodooI2C.kext/Contents/PlugIns/FSCK0000.000
+/boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/FSCK0000.000
+== copy internal config for diff ==
+== rename FSCK0000.000 -> VoodooPS2Keyboard.kext ==
+renamed
+total 24
+drwx------ 6 root root 4096 Dec 27 23:58 .
+drwx------ 4 root root 4096 Dec 26 23:36 ..
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooInput.kext
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooPS2Keyboard.kext
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooPS2Mouse.kext
+drwx------ 3 root root 4096 Dec 26 23:36 VoodooPS2Trackpad.kext
+== verify Info.plist ==
+-rwx------ 1 root root 20332 Dec 26 11:37 /boot/efi/EFI/OC/Kexts/VoodooPS2Controller.kext/Contents/PlugIns/VoodooPS2Keyboard.kext/Contents/Info.plist
+== other FSCK entries left? ==
+/boot/efi/EFI/OC/Kexts/VoodooI2C.kext/Contents/PlugIns/FSCK0000.000
+== HybridPM.kext vs .bak ==
+/boot/efi/EFI/OC/Kexts/HybridPM.kext.bak/Contents/MacOS/:
+total 80
+drwx------ 2 root root  4096 Dec 28  2026 .
+drwx------ 5 root root  4096 Dec 28  2026 ..
+-rwx------ 1 root root 70128 Dec 28  2026 HybridPM
+
+/boot/efi/EFI/OC/Kexts/HybridPM.kext/Contents/MacOS/:
+total 80
+drwx------ 2 root root  4096 Dec 28  2026 .
+drwx------ 5 root root  4096 Dec 28  2026 ..
+-rwx------ 1 root root 70288 Dec 28  2026 HybridPM
+ccf1128e7b6126940b94c8b75920ed7f0eb9da284ffe9b30bb51738db7098b70  /boot/efi/EFI/OC/Kexts/HybridPM.kext/Contents/MacOS/HybridPM
+7a68dcaffad243bf316213ae7c46e7bf642a4c295d0d18ddd08050b49f6a4355  /boot/efi/EFI/OC/Kexts/HybridPM.kext.bak/Contents/MacOS/HybridPM
+DONE

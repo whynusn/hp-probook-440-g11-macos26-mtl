@@ -1,0 +1,16 @@
+using /dev/sda2
+== [0] reference ==
+72d8b6820595dc36ac27f43511c3b881dccb10b38ab60095085f3df9ce37d969  /home/wangyu/src/hp-xegfx/work/SharedSupport.dmg
+== [1] corrupt-region diagnosis (first 20 diffs) ==
+== [2] re-copy ==
+size: 18364018047
+== [3] verify dmg ==
+72d8b6820595dc36ac27f43511c3b881dccb10b38ab60095085f3df9ce37d969  /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+SHA MATCH ✓✓✓
+== [4] refill any missing/diff files (incl. EIO-skipped dirs) ==
+items needing transfer this pass: 0; mkdir/other errors: 0
+== [5] perms+times restore ==
+== [6] final dmg sha ==
+72d8b6820595dc36ac27f43511c3b881dccb10b38ab60095085f3df9ce37d969  /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+VERDICT: DMG_OK
+DONE

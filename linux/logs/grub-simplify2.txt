@@ -1,0 +1,18 @@
+== move backup out of /etc/grub.d ==
+-rwxr-xr-x 1 root root 13564 Dec 28 00:13 10_linux
+== hardcode skip in 10_linux ==
+307:    if false; then
+319:  if false; then
+10_linux syntax OK
+== regenerate grub.cfg ==
+Its output will be used to detect bootable binaries on them and create new boot entries.
+Found Windows Boot Manager on /dev/nvme0n1p1@/EFI/Microsoft/Boot/bootmgfw.efi
+done
+== menu entries ==
+35:  menuentry_id_option="--id"
+37:  menuentry_id_option=""
+115:menuentry 'CachyOS Linux' --class cachyos --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-simple-866c2c01-0ddf-4d82-a3f4-9d7d201807b7' {
+145:menuentry 'Windows Boot Manager (on /dev/nvme0n1p1)' --class windows --class os $menuentry_id_option 'osprober-efi-F301-28A9' {
+169:menuentry "macOS (OpenCore)" --class macos {
+== install ==
+DONE

@@ -1,0 +1,13 @@
+== p1: recovery fallback + EFI ==
+== p2: full installer tree ==
+== verify ==
+-rwxr-xr-x 1 root root    718340 Dec 26 23:02 /mnt/usb-p1/EFI/OC/Drivers/apfs_aligned.efi
+-rwxr-xr-x 1 root root     34544 Dec 26 23:02 /mnt/usb-p1/EFI/OC/config.plist
+-rwxr-xr-x 1 root root 960530321 Dec 25 23:58 /mnt/usb-p1/com.apple.recovery.boot/BaseSystem.dmg
+-rw-r--r-- 1 root root 18364018047 Dec 26 23:27 /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+-rw-r--r-- 1 root root      723512 Aug  1 12:40 /mnt/usb-p2/System/Library/CoreServices/boot.efi
+config sha (expect fd6842218c7a2b2400d1341da0a334cda354c18425b3d870f7a1580c2bf6b655):
+fd6842218c7a2b2400d1341da0a334cda354c18425b3d870f7a1580c2bf6b655  /mnt/usb-p1/EFI/OC/config.plist
+SharedSupport sha (expect f348bd397eaa927a5472227ae8d5ed25172f56f6):
+72d8b6820595dc36ac27f43511c3b881dccb10b38ab60095085f3df9ce37d969  /mnt/usb-p2/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg
+DONE
