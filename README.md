@@ -90,6 +90,7 @@ HP EC 会在开机和 S0ix 唤醒后把 PL1 17 W / PL2 35 W 写进 MCHBAR `0x59A
 
 ```
 docs/                 诊断、性能、0.1.8 升级说明
+TODO.md               上游优化在本机的适配清单（已生效 / 待适配 / 不适用）
 linux/                前期 CachyOS 侧工作：PLAN、rounds、脚本、DSDT/SSDT、SysReport、日志
 scripts/              安装/回滚/修复/GRUB/诊断/tune.sh/LaunchDaemon
 patches/HybridPM/     HybridPM MCHBAR PL1/PL2 守护源码补丁
