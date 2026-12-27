@@ -1,0 +1,113 @@
+--- a/HybridPM.cpp
++++ b/HybridPM.cpp
+@@ -73,6 +73,9 @@
+ static uint32_t raplPshift = 3;
+ static volatile uint32_t pl4Fixes = 0;
+ static uint64_t pl4LastCheckTsc = 0, pl4LastBefore = 0, pl4LastAfter = 0;
++static int mchPl1Mw = 0, mchPl2Mw = 0;   // MCHBAR 0x59A0 floors (0 = off); set through debug.hybridpm.pl1_mw / pl2_mw
++static uint32_t mchFixes = 0;
++static uint64_t mchLastCheckTsc = 0;
+ static uint8_t coreType[MaxCpus];   // CPUID 0x1A EAX[31:24]: 0x40 Core, 0x20 Atom; 0 = not seen yet
+ static mach_vm_address_t orgSetRatio;
+ static uint32_t cpuModel;
+@@ -182,13 +185,18 @@
+ 	}
+ }
+ 
++static void enforceMchFloor(bool force);
++
+ // ─── HWP request ─────────────────────────────────────────────────────────────────────────────────────────────────
+ static void convertHwpOne(void *) {
+ 	if (!enabled || !(rdmsr64(0x770) & 1)) return;
+ 	if (!hwpOn && !autonomous && eppOverride < 0) return;
+ 	const int cpu = cpuNumber();
+ 	if (cpu < 0 || cpu >= MaxCpus) return;
+-	if (cpu == 0) enforcePl4Floor(false);
++	if (cpu == 0) {
++		enforcePl4Floor(false);
++		enforceMchFloor(false);
++	}
+ 	if (!coreType[cpu]) coreType[cpu] = (uint8_t)(cpuidEax(0x1A) >> 24);
+ 	const uint64_t v = rdmsr64(0x774);
+ 	uint64_t nv = v;
+@@ -246,6 +254,7 @@
+ 		pl4Supported = true;
+ 		enforcePl4Floor(true);
+ 	}
++	enforceMchFloor(true);
+ 	rendezvous(eetOne, eetOff ? (void *)1 : nullptr);
+ 	enabled = orgSetRatio != 0;   // convert immediately on every CPU and on every subsequent XCPM write
+ 	if (enabled) rendezvous(convertHwpOne, nullptr);
+@@ -328,8 +337,8 @@
+ 	thermPhys = therm;
+ 	tpmiPhys = tpmi;
+ 	if (mch) {
+-		if (auto *md = IOMemoryDescriptor::withPhysicalAddress(mch + 0x5000, 0x1000, kIODirectionIn)) {
+-			mchMap = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly);
++		if (auto *md = IOMemoryDescriptor::withPhysicalAddress(mch + 0x5000, 0x1000, kIODirectionInOut)) {
++			mchMap = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+ 			md->release();
+ 		}
+ 	}
+@@ -354,6 +363,31 @@
+ 	p[1] = (uint32_t)(v >> 32);
+ }
+ 
++// Guard the MCHBAR copy of PL1/PL2 (00:00.0 0x59A0) against the HP EC writing 17 W / 35 W back after boot or S0ix
++// wake: the lower of MSR 0x610 and MCHBAR 0x59A0 applies, so the EC's values cap the package at 17/35 W even when
++// MSR 0x610 says 32/64 W. The floors are the debug.hybridpm.pl1_mw / pl2_mw overrides (0 = off).
++static void enforceMchFloor(bool force) {
++	if (!mchMap || (mchPl1Mw <= 0 && mchPl2Mw <= 0)) return;
++	const uint64_t now = __builtin_ia32_rdtsc();
++	if (!force && (now - mchLastCheckTsc) < 1000000000ULL) return;
++	mchLastCheckTsc = now;
++	const uint64_t cur = mmioRd64(mchMap, 0x9A0);
++	if ((cur >> 63) & 1U) return;   // locked by firmware
++	uint64_t next = cur;
++	if (mchPl1Mw > 0 && (uint32_t)mchPl1Mw > toMw(cur & 0x7FFFULL, raplPshift)) {
++		const uint64_t r1 = mwToRaw(mchPl1Mw, raplPshift) & 0x7FFFULL;
++		next = (next & ~0x7FFFULL) | r1 | (1ULL << 15);
++	}
++	if (mchPl2Mw > 0 && (uint32_t)mchPl2Mw > toMw((cur >> 32) & 0x7FFFULL, raplPshift)) {
++		const uint64_t r2 = mwToRaw(mchPl2Mw, raplPshift) & 0x7FFFULL;
++		next = (next & ~(0x7FFFULL << 32)) | (r2 << 32) | (1ULL << 47);
++	}
++	if (next != cur) {
++		mmioWr64(mchMap, 0x9A0, next);
++		__sync_fetch_and_add(&mchFixes, 1);
++	}
++}
++
+ static int applyPkgLimit(uint32_t newPl1Mw, uint32_t newPl2Mw) {
+ 	if (!rdmsrCarefully) return ENODEV;
+ 	ensurePciMapped();
+@@ -409,6 +443,8 @@
+ 	if (v != 0 && (v < 8000 || v > 45000)) return EINVAL;
+ 	if (v > 0 && (err = applyPkgLimit((uint32_t)v, 0))) return err;
+ 	pl1MwOverride = v;
++	mchPl1Mw = v;
++	enforceMchFloor(true);
+ 	return 0;
+ }
+ 
+@@ -420,6 +456,8 @@
+ 	if (v != 0 && (v < 15000 || v > 65000)) return EINVAL;
+ 	if (v > 0 && (err = applyPkgLimit(0, (uint32_t)v))) return err;
+ 	pl2MwOverride = v;
++	mchPl2Mw = v;
++	enforceMchFloor(true);
+ 	return 0;
+ }
+ 
+@@ -471,8 +509,9 @@
+ 		(int)okCore, (unsigned long long)coreR, (int)okGfx, (unsigned long long)gfxR, (int)okRing, (unsigned long long)ringR));
+ 	if (mchMap) {
+ 		const uint64_t rA0 = mmioRd64(mchMap, 0x9A0), r30 = mmioRd64(mchMap, 0x930), r98 = mmioRd64(mchMap, 0x998), rC0 = mmioRd64(mchMap, 0x9C0);
+-		add(snprintf(buf + n, sizeof(buf) - n, "MCHBAR (00:00.0) phys=0x%llx 59A0=0x%016llx 5930=0x%016llx 5998=0x%016llx 59C0=0x%016llx\n",
+-			(unsigned long long)mchPhys, (unsigned long long)rA0, (unsigned long long)r30, (unsigned long long)r98, (unsigned long long)rC0));
++		add(snprintf(buf + n, sizeof(buf) - n, "MCHBAR (00:00.0) phys=0x%llx 59A0=0x%016llx 5930=0x%016llx 5998=0x%016llx 59C0=0x%016llx (mch_fixes=%u, floor PL1 %d mW PL2 %d mW)\n",
++			(unsigned long long)mchPhys, (unsigned long long)rA0, (unsigned long long)r30, (unsigned long long)r98, (unsigned long long)rC0,
++			(unsigned)mchFixes, mchPl1Mw, mchPl2Mw));
+ 	} else {
+ 		add(snprintf(buf + n, sizeof(buf) - n, "MCHBAR (00:00.0) phys=0x%llx (unmapped)\n", (unsigned long long)mchPhys));
+ 	}
