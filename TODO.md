@@ -129,6 +129,29 @@
 - [ ] **Mesa/ANV 每 draw 状态发射**（`vk_dynamic_graphics_state_copy`、`anv_cmd_buffer_bind_shaders`、`emit_pipe_control` 合计 ~4% WindowServer CPU）：在 Mesa 补丁里，改动大，暂不做。
 - [ ] **`NVMTL_ASYNC_TEX_UPLOAD=1` / `NVMTL_CS_HAZARD=1`**：仍需 A/B（改 `nvrm610.conf` 需 sudo），收益未知。
 
+### 2.6 完成中断延迟（dispatchlat / presentcost，2026-12-29 00:00–00:35）
+
+重启验证 surface 纹理缓存后（命中 8000+，`reused (no import ioctl`，imports 从 ~57/s 降到个位数，`surfvram_stats` imports 4499 / creates 252），帧率升到 ~47 fps 但 mark 仍 ~11.7 ms，用户主观感受仍是"不明显"。继续用两个上游自带但从未在本机开启的诊断把瓶颈定位到**完成中断延迟**：
+
+- **逐 pass GPU 计时**（插件 passtime 诊断，`/tmp/nvmtl-passtime-request` 标记文件触发，结果 `nvmtl-passtime-<pid>.log`）：Capy GPU 进程每帧 GPU 工作约 **1.1 ms**（1728x1280 全帧 pass 1.0–1.1 ms，另有一批 64–512 px 小 pass 每个 ~25–30 µs）；WindowServer 每帧 5–13 个 pass 共 **0.95–1.4 ms**（全屏 2560x1600 合成 0.4–0.9 ms；缩放窗口 1898x1390 两个 pass 1–7.5 ms 只在窗口动画时出现）。即 GPU 实际工作量很小。
+- **内核 jobtime**（`sudo sysctl -w debug.intelxe.jobtime=1 debug.intelxe.fw_hold=1`，`~/.capy/work/jobtime.txt`）：845 个 job 平均 **batch 1.9 ms**，但「batch 完成 → 中断被处理」平均 **10.6 ms**（最大 752 ms）、「中断 → 等待者被唤醒」0.6 ms。mark 等待的是 GPU 完成，所以 11.7 ms 的大头是**中断路径延迟**，不是 GPU 计算。
+- WindowServer 主线程采样（`~/.capy/work/ws-sample2.txt`）吻合：8.5% 卡在 present 事务 ioctl（`IOPresentmentEnd → IOAccelDisplayPipeTransactionBegin → mach_msg2_trap`），4.5% 在新 surface 的 import ioctl（surface 缓存只覆盖已见过的 surface，新分配的仍走 ioctl——正常）。
+
+**对策（上游 0.1.8 的 dispatchlat/presentcost，代码已在本机构建的 kext 里，默认全关）**：
+
+| 开关 | 作用 | 状态 |
+|---|---|---|
+| NVRAM `intelxe-irqfilter=1` | 中断改用 filter source（primary 中断上下文） | ✅ 已写入 NVRAM（00:24），**重启生效** |
+| `debug.intelxe.irq_wake=1` | 过滤程序里直接唤醒 fence 等待者，省掉 workloop 排队 | ✅ 已开（重启前无 filter 不生效；tune.sh 持久化） |
+| `debug.intelxe.sync_spin_us=200` | syncobj 等待先自旋 200 µs（10 s 内 1730 次等待 149 次自旋命中，免睡） | ✅ 已开并持久化 |
+| `debug.intelxefb_flip_first=1` | VBL 线程先完成在飞的 flip 再跑客户端（presentcost） | ✅ 已开（8 s A/B 无异常、late 0）并持久化 |
+
+持久化：`/Library/Application Support/IntelXePower/tune.sh`（LaunchDaemon 每 120 s 重设，含重启后自动恢复；备份 `tune.sh.bak-0129`）。
+
+- [ ] **重启验证**：`debug.intelxe.waitlat_stats` 应显示 `irq source filter`、`early wakes` 增长；`debug.nmxaccel_present_us` 的 mark 应明显下降（预期 11.7 → ~4–5 ms）；帧周期 21 ms → ~12 ms。
+- [ ] 若 mark 下降到位后 flip（等 vblank ~4.6 ms）成为新短板：评估 440 闭源栈的直提交/直翻转路径移植（见 3.3）。
+- [ ] passtime 诊断流程写进 [`docs/performance.md`](docs/performance.md) 第 8 节（已写）。
+
 ## 3. 建议顺序
 
 1. ~~试装合并版 `IntelXeFB-0.1.8.kext`~~ ✅ 已装并验证（2026-12-28 重启后）。

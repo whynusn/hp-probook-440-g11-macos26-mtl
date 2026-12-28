@@ -95,3 +95,30 @@ log show --last 60m --style compact 2>/dev/null | grep -E 'building pipeline .* 
 - `debug.intelxefb_pacing`：120.001 Hz、flips 25.755 Hz、late 0；`vbl client 0 NMXDisplayPipe on 221419 calls (74.6 Hz)`。
 
 **2026-12-28 22:05 stage3c（等重启验证）**：800 ms surface wait、descriptor-buffer 默认模型、官方 translator（复用 163 个 spvcache）、adaptive display boost 上限 RP0（cool 档 `disp_boost_max_mhz=2200`）、光标 SAGV/DDB 水位。重启后按 `docs/mtl-kernel-0.1.8.md` 末尾的清单验证。
+
+## 8. 完成 GPU 工作的中断延迟（dispatchlat / presentcost，2026-12-29）
+
+两个上游自带的诊断把 mark（present 等 GPU 完成）~11.7 ms 的构成拆开：
+
+```sh
+# 1) 逐 pass GPU 计时（插件自带，passtime）：放一个 root 的标记文件，400 个 pass 内把每 pass 的 GPU 时间
+#    （GPU 时间戳，BOTTOM_OF_PIPE）写到该进程自己的 TMPDIR：
+sudo rm -f /tmp/nvmtl-passtime-request /tmp/nvmtl-passtime-*.log
+sudo touch /tmp/nvmtl-passtime-request     # 6 秒后自己删掉（diagnostic 每次检查时收 1 个）
+sleep 6
+# 结果在 $TMPDIR/nvmtl-passtime-<pid>.log（WindowServer 的经 /tmp/nvmtl-passtime-<pid>.log）
+#   行：cb <n> pass <i> <WxH> fmt <f> gpu_us <g> gap_us <g2> fs <fragSPIRV FNV1a hash>…
+```
+
+实测（00:04）：Capy GPU 进程每帧 ~1.1 ms（1728x1280 全帧 pass 1.0–1.1 ms + 一批 25–30 µs 小 pass）；WindowServer 每帧 5–13 个 pass 共 0.95–1.4 ms（2560x1600 合成 0.4–0.9 ms；1898x1390 缩放窗口两 pass 1–7.5 ms 只在动画时出现；`gap_us` 全程 ~0，pass 之间没有空隙）。
+
+```sh
+# 2) 内核 jobtime（job 各阶段，RING_TIMESTAMP；GT 要保持醒着，读数才可靠）：
+sudo sysctl -w debug.intelxe.fw_hold=1 debug.intelxe.jobtime=1; sleep 6
+sysctl debug.intelxe.jobtime_stats
+sudo sysctl -w debug.intelxe.jobtime=0 debug.intelxe.fw_hold=0
+```
+
+实测（00:08，845 job）：`exec->guc 16.7 µs、guc->ring start 225 µs、invalidate 1.4 µs、batch 1886 µs、end flush 1.0 µs、->irq handled 10630 µs (max 752 ms)、irq->waiter 609 µs`——**batch 本身只有 1.9 ms，中断路径平均 10.6 ms**。mark 等的就是这个完成事件，所以帧周期的大头不在 GPU 计算。
+
+对策（本机已启用，见 TODO.md 2.6）：NVRAM `intelxe-irqfilter=1`（filter source，重启生效）+ `debug.intelxe.irq_wake=1`（过滤程序直接唤醒等待者）+ `debug.intelxe.sync_spin_us=200`（等待先自旋 200 µs；10 s 实测 1730 等待 149 次命中）+ `debug.intelxefb_flip_first=1`（VBL 先完成在飞 flip）；后三项由 `/Library/Application Support/IntelXePower/tune.sh` 每 120 s 重设并在重启后自动恢复。
