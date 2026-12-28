@@ -89,3 +89,20 @@ com.nullmoth.NMXAGDC (0.1.5) BF56AECE-CD20-391A-81A8-44FA86A2D6A5
 - 适配：`fIsIgfx`/`fIsMtl` → `fUma`（fork 只匹配 7D55）；新增 `blDpcd()` 按需置 `AUX_POWER_REQUEST` 再调 `dpcdAt`；去掉 440 的 `dmSyncSchedule` 与 LNL 的 `IOSleep(18)`。
 - 构建：`build.py --only IntelXeFB` → `~/.capy/work/build-mtl-bl/IntelXeFB.kext`（420496 字节，零警告）；host 测试 `mtl_display_test`（重写 `panel()` 测 `xebl`）、`pacing_test` 43、`scale_test` 38、`vrrvbl_test` 138、`vrrwindow_test` 400057、`edidhpd_test` 131、`plan_test` 285 全部通过。
 - **未实机启动**：blackrion 栈还缺 iGPU surfvram（~6 fps 根因）、MPS 管线编译修复、SLPC 时钟，单修背光还不能日常用。
+
+## 下一步：iGPU surfvram（~6 fps 根因）分析
+
+440 0.1.7 fork 在本机（iGPU）上 surfvram 是开着的，证据（当前 440 0.1.7 栈）：
+
+```
+debug.intelxe.surfvram: 2          debug.intelxe.surfvram_mb: 2048
+debug.intelxe.surfvram_ccs: 1      debug.intelxe.sys_flat_ccs: 1
+debug.intelxe.sys_flat_ccs_async: 1  debug.intelxe.sys_pool: 1
+surfvram 2 (budget 2048 MB): 334 backings, 725 MB; adopted 13904, refused 0; imports 92442, misses 198;
+dirty 126208 (failed 689); page-offs 622, page-ons 0, scan-out page-offs 34, copy failures 0, 567897 us copying
+tile4: live Tile4 backings 0, 0 MB (Flat-CCS 0, 0 MB, knob 1); page-offs Tile4 0 (CCS 0) / linear 622
+```
+
+- 440 的 iGPU surfvram backing 在系统内存里（字符串 `surfvram: surface %u plane %u -> %llu KB of sysmem (%llu MB in backings)`），由 `sys_pool`（clflushopt/movnti 的页池）分配，`sys_flat_ccs` 管 flat CCS（当前全是 linear backing，没有 Tile4/CCS）。
+- blackrion 的差距：`IntelXe.cpp:1190 if (!plat->isDgfx) gSurfVram = 0;`、`xe_core.cpp` 里 `xeSurfAdopt`/import/dirty 对 iGPU 返回 `ENODEV`（`10274`/`10581`/`9931`），`xeSurfAdopt` 用 `vramAllocBo`/`vramClear`/DPA；M1b 明确写了 "VRAM IOSurface creation, import and dirty notification return ENODEV"。
+- 需要做：给 surfvram 加系统内存 backing（`allocSys` 页 + PPGTT 映射 + 清零，替代 `vramAllocBo`/`vramClear`），`xeSurfCopy` 走 CPU/GPU 拷贝，去掉 iGPU 的 `gSurfVram = 0` 与 `isDgfx` 门，`INTELXE_CAP_SURFACE_VRAM` 对 iGPU 返回 `gSurfVram`；NMXAccel 侧 `nmxSurfVram` 的 vidmem 要接受系统内存 backing。这是 M2/M3 的主要工作量。
