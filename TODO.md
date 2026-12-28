@@ -88,4 +88,4 @@
 
 1. ~~试装合并版 `IntelXeFB-0.1.8.kext`~~ ✅ 已装并验证（2026-12-28 重启后）。
 2. ~~用户态 opt-in 开关 A/B~~ ✅ 已测（见 2.3）：`INTELXEDEC_DIRECT`、`NVMTL_ICB_DGC`、`NVMTL_SPARSE_*`、`ANV_UFENCE` 已启用；`NVMTL_METAL4` 暂不启用。
-3. 内核态：把 440 0.1.7 的 MTL 支持移植进上游 0.1.8 源码（最大收益：CAT 修复 + display boost 分步提频 + wa audit）。参考 `blackrion/intelxe-mtl`（0.1.8 + MTL bring-up，M1a/M1b 已实现，M2–M4 仍是设计稿）；本机已用 MacKernelSDK + 固定固件编译出 0.1.8 MTL `IntelXe.kext`（`~/.capy/work/build-mtl`），但缺 440 的显示/媒体补丁，暂不装 EFI。
+3. 内核态：把 440 0.1.7 的 MTL 支持移植进上游 0.1.8 源码（最大收益：CAT 修复 + display boost 分步提频 + wa audit）。参考 `blackrion/intelxe-mtl`（0.1.8 + MTL bring-up，M1a/M1b 已实现，M2–M4 仍是设计稿）；本机已用 MacKernelSDK + 固定固件编译出 0.1.8 MTL `IntelXe.kext`（`~/.capy/work/build-mtl`），host 测试通过，但缺 440 的显示/媒体补丁，暂不装 EFI。详见 [`docs/mtl-kernel-0.1.8.md`](docs/mtl-kernel-0.1.8.md)。
