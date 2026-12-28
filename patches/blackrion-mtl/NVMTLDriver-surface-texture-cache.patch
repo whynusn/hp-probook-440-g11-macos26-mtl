@@ -1,0 +1,67 @@
+diff --git a/nullmoth/plugin/NVMTLDevice.m b/nullmoth/plugin/NVMTLDevice.m
+index 433bf40..d08bcaf 100644
+--- a/nullmoth/plugin/NVMTLDevice.m
++++ b/nullmoth/plugin/NVMTLDevice.m
+@@ -1608,15 +1608,19 @@ static NSUInteger nvmtl_surface_usage(NSUInteger usage, BOOL fbo, BOOL storage)
+ }
+ 
+ static char nvmtl_surface_cache_key;
++static char nvmtl_surface_strong_key;
+ - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane {
+     @synchronized(self) {
+         NSMapTable *cache = objc_getAssociatedObject(self, &nvmtl_surface_cache_key);
+         if (!cache) { cache = [NSMapTable strongToWeakObjectsMapTable];
+             objc_setAssociatedObject(self, &nvmtl_surface_cache_key, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+-        return [self nvmtlNewSurfaceTexture:d surface:surf plane:plane cache:cache];
++        NSMutableArray *strong = objc_getAssociatedObject(self, &nvmtl_surface_strong_key);
++        if (!strong) { strong = [NSMutableArray new];
++            objc_setAssociatedObject(self, &nvmtl_surface_strong_key, strong, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
++        return [self nvmtlNewSurfaceTexture:d surface:surf plane:plane cache:cache strong:strong];
+     }
+ }
+-- (id<MTLTexture>)nvmtlNewSurfaceTexture:(MTLTextureDescriptor *)d surface:(IOSurfaceRef)surf plane:(NSUInteger)plane cache:(NSMapTable *)cache {
++- (id<MTLTexture>)nvmtlNewSurfaceTexture:(MTLTextureDescriptor *)d surface:(IOSurfaceRef)surf plane:(NSUInteger)plane cache:(NSMapTable *)cache strong:(NSMutableArray *)strong {
+     if (nvmtl_vk_init()) return nil;
+     size_t w = d.width, h = d.height;
+     if (!w || !h || w > UINT32_MAX || h > UINT32_MAX) return nil;
+@@ -1651,6 +1655,28 @@ static NSUInteger nvmtl_surface_usage(NSUInteger usage, BOOL fbo, BOOL storage)
+             return alias;
+         }
+     }
++    // A VRAM-backed wrapper costs a kernel ioctl (the surface's backing adopted or imported) and a new image, and
++    // WindowServer wraps the same surfaces again every frame (its main thread sat in that ioctl for a quarter of its
++    // time): the last few stay alive and are handed back as they are when the surface, its descriptor and its usage
++    // are the same. The surface is kept alive with the texture, so the entry is bounded (16) and evicted oldest first.
++    if (key && surf) {
++        BOOL swz = NO;
++        if ([d respondsToSelector:@selector(swizzle)]) {
++            const MTLTextureSwizzleChannels s = d.swizzle;
++            swz = !(s.red == MTLTextureSwizzleRed && s.green == MTLTextureSwizzleGreen && s.blue == MTLTextureSwizzleBlue && s.alpha == MTLTextureSwizzleAlpha);
++        }
++        NVMTLTexture *hit = nil;
++        if (!swz) for (NVMTLTexture *c in strong) {
++            if (c->_vramOn && c->_surf == surf && c->_plane == plane && c->_fmt == d.pixelFormat && c->_ropt == t->_ropt &&
++                c->_fbo == t->_fbo && !c->_hasSwz && c->_usage == nvmtl_surface_usage(d.usage, t->_fbo, c->_stex)) { hit = c; break; }
++        }
++        if (hit) {
++            static _Atomic unsigned long hits; const unsigned long k = atomic_fetch_add(&hits, 1) + 1;
++            if (k <= 4 || k % 2000 == 0) nvlog("surface texture: surface %u %zux%zu reused (no import ioctl; %lu hits)", (unsigned)IOSurfaceGetID(surf), w, h, k);
++            [strong removeObject:hit]; [strong addObject:hit];
++            return hit;
++        }
++    }
+     // B580: a wrapper that renders into or writes the surface makes its shared VRAM backing; a reader only imports one
+     // Only a read-only wrapper (ShaderRead, optionally with PixelFormatView) imports without making the backing. WAS
+     // "RenderTarget or ShaderWrite": CAMetalLayer's drawables (every Metal app's frames, MoltenVK's swapchain: Minecraft's
+@@ -1670,7 +1696,10 @@ static NSUInteger nvmtl_surface_usage(NSUInteger usage, BOOL fbo, BOOL storage)
+     t->_stex = t->_i.storage == 1;
+     t->_usage = nvmtl_surface_usage(d.usage, t->_fbo, t->_stex);
+     nvmtl_texture_desc_swizzle(t, d);
+-    if (key && !t->_vramOn) [cache setObject:t forKey:key];
++    if (key && t->_vramOn) {
++        [strong addObject:t];
++        while (strong.count > 16) [strong removeObjectAtIndex:0];
++    } else if (key) [cache setObject:t forKey:key];
+     nvlog("newTextureWithDescriptor:iosurface:%p plane:%lu -> %p (%zux%zu fmt %lu)",
+           (void *)surf, (unsigned long)plane, (__bridge void *)t, w, h, (unsigned long)d.pixelFormat);
+     return t; }

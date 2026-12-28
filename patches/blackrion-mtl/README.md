@@ -133,3 +133,25 @@ cool 档 `slpc_max=1200` 时，0.1.8 的 adaptive display boost 被 `xeBoostClam
 - `scripts/tune.sh`：cool 档 `disp_boost_max_mhz=2200`（RP0），balanced/performance `0`（= slpc_max=2200）。
 
 **状态**：IntelXe.kext 已重编（`build.py --only IntelXe --surfvram 2`）并更新进 bundle，`xe-mtl.sh check` 通过，等 stage3 安装 + 重启验证（`debug.intelxe.disp_boost_stats` 的 `steps` 应出现 1500/1850/2200 或 1700/1950/2200，`a_floor_mhz` 可到 2200，`debug.intelxe.sensors` 在 boost 时 act 2200）。
+
+## NVMTLDriver-surface-texture-cache.patch（commit `8e72bf5`）
+
+**背景**：2026-12-28 23:05 对 WindowServer 的 `sample`（`~/.capy/work/ws-sample.txt`，主线程 1184 采样中 455 忙）显示：`nvmtl_surface_image_create` → `nvmtl_vk_surface_vram_anv` → `anv_AllocateMemory` → `anv_nvmtl_surface_vram_staged` → `nvmtl_surface_vram_ioctl` 占主线程墙钟约 24%（240/1184 采样卡在 ioctl 的 `mach_msg2_trap`），另有约 4% 在 `xe_vm_bind` ioctl。原因：WindowServer 每帧都重新 `newTextureWithDescriptor:iosurface:plane:` 包装同一批 IOSurface（日志里同一个 surface 指针被包装 2 万多次），而插件只对**私有镜像**（`!_vramOn`）做弱缓存；VRAM-backed（surfvram）纹理每次都要重新走内核 adopt/import ioctl + `vkAllocateMemory` + 新 `VkImage`。`debug.intelxe.surfvram_stats` 同期 imports ~57/s、adopted ~20/s。
+
+**内容**（`nullmoth/plugin/NVMTLDevice.m`）：
+
+- `newTextureWithDescriptor:iosurface:plane:` 为每个 device 维护一个强引用 LRU（`NSMutableArray`，上限 16 条），与原有弱缓存并列。
+- `nvmtlNewSurfaceTexture:...`：命中条件为 `_vramOn`、`_surf == surf`（指针相等；纹理持有 surface 引用，地址不会被复用）、plane/格式/`_ropt`/`_fbo`/`_usage` 相同且无 swizzle；命中时把纹理移到 LRU 尾部并直接返回同一个 `NVMTLTexture`（不再 ioctl、不再建 image）。新建的 VRAM-backed 纹理加入 LRU，超出 16 条淘汰最旧（同时释放其 surface 引用）。
+- 命中时打日志 `surface texture: surface N WxH reused (no import ioctl; K hits)`（前 4 次及每 2000 次）。
+
+**构建**（与之前相同的手工 clang，`-DNVMTL_DESC_DEFAULT_BUFFER=1`，不加 RELEASE）：
+
+```sh
+cd ~/.capy/work/blackrion/nullmoth && SDK="$(xcrun --show-sdk-path)" && \
+xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -bundle -fobjc-arc -O1 \
+  -DNVMTL_DESC_DEFAULT_BUFFER=1 -Wno-protocol -Wno-incomplete-implementation -Werror=unguarded-availability-new \
+  -I$HOME/.capy/work/tests/vulkan_inc -o ~/.capy/work/build-mtl-bl/NVMTLDriver \
+  plugin/NVMTLDevice.m -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation
+```
+
+**状态**：已更新进 `~/.capy/work/build-mtl-bl/bundle` 与 `~/.capy/work/ssv-mtl/system-layout`（重新 ad-hoc 签名、重算 SHA256SUMS，`ssv-install.sh --preflight` 0 failure），等 `sudo ssv-install.sh --apply` + 重启验证（重启后看 WindowServer 的 `nvmtl.log` 是否出现 `reused (no import ioctl`，以及 `debug.intelxe.surfvram_stats` 的 imports 速率是否从 ~57/s 掉到个位数）。

@@ -118,6 +118,17 @@
 
 - ➖ 不适用：BAR window / `bar_revoke`（iGPU 无 BAR2/VRAM window）、ASPM（iGPU）、HDMI、`debug.intelxefb_vrr_window`（默认 0）、Level Zero / SYCL / IGC（compute 栈，未支持 MTL）、SSDT-ARCOFF 三级表（iGPU 不用）、Lunar Lake HybridPM。
 
+### 2.5 WindowServer 采样与 surface 纹理缓存（2026-12-28 23:05）
+
+`sample 202 2`（`~/.capy/work/ws-sample.txt`，主线程 1184 采样 / 455 忙 / 729 空闲）的 CPU 分布：QuartzCore 20.7%（`CA::Render::Updater::prepare_layer*`）、Mesa `libvulkan_intel` 19.1%（`vk_dynamic_graphics_state_copy`、`anv_cmd_buffer_bind_shaders`、`emit_pipe_control`、`cmd_buffer_flush_gfx_pointers`、`gfx125_CmdDrawIndexed`、`anv_AllocateDescriptorSets`）、SkyLight 10.5%、libobjc 10.3%、malloc 7.9%、kernel 6.2%、NVMTLDriver 5.9%、libsystem_platform 5.7%（memmove）、CoreFoundation 5.1%。即驱动栈（Mesa+NVMTLDriver）约占 WindowServer CPU 的 25%，其余 75% 是 Apple 自己的 CoreAnimation/SkyLight 合成逻辑。
+
+**最大单项**：主线程墙钟约 24%（240/1184 采样）卡在 `nvmtl_surface_image_create → nvmtl_vk_surface_vram_anv → anv_AllocateMemory → anv_nvmtl_surface_vram_staged → nvmtl_surface_vram_ioctl → mach_msg2_trap`，另有 ~4% 在 `xe_vm_bind` ioctl。原因：WindowServer 每帧都重新 `newTextureWithDescriptor:iosurface:plane:` 包装同一批 IOSurface（日志里同一 surface 指针被包装 2 万多次），插件只对私有镜像（`!_vramOn`）做弱缓存，VRAM-backed（surfvram）纹理每次都重新走内核 adopt/import ioctl + `vkAllocateMemory` + 新 `VkImage`。`debug.intelxe.surfvram_stats` 同期 imports ~57/s、adopted ~20/s。
+
+- [x] **插件：VRAM-backed surface 纹理强引用 LRU（16 条）**（commit `8e72bf5`，补丁 [`patches/blackrion-mtl/NVMTLDriver-surface-texture-cache.patch`](patches/blackrion-mtl/NVMTLDriver-surface-texture-cache.patch)）：同一 surface（指针相等）/plane/格式/`_ropt`/`_fbo`/`_usage`/无 swizzle 时直接返回缓存的 `NVMTLTexture`，不再 ioctl/建 image。已更新进 bundle 与 SSV 布局（preflight 0 failure），**等 `sudo ssv-install.sh --apply` + 重启验证**：看 WindowServer `nvmtl.log` 的 `reused (no import ioctl` 与 `debug.intelxe.surfvram_stats` 的 imports 速率。
+- [ ] **WindowServer descriptor-buffer 模型**（`/tmp/nvmtl-desc-buffer-WindowServer`）：采样显示 `anv_AllocateDescriptorSets` 只占 0.7%，收益存疑，且重启 WindowServer 会结束 GUI 会话，暂不做。
+- [ ] **Mesa/ANV 每 draw 状态发射**（`vk_dynamic_graphics_state_copy`、`anv_cmd_buffer_bind_shaders`、`emit_pipe_control` 合计 ~4% WindowServer CPU）：在 Mesa 补丁里，改动大，暂不做。
+- [ ] **`NVMTL_ASYNC_TEX_UPLOAD=1` / `NVMTL_CS_HAZARD=1`**：仍需 A/B（改 `nvrm610.conf` 需 sudo），收益未知。
+
 ## 3. 建议顺序
 
 1. ~~试装合并版 `IntelXeFB-0.1.8.kext`~~ ✅ 已装并验证（2026-12-28 重启后）。
