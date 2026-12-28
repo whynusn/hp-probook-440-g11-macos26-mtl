@@ -29,12 +29,14 @@ ditto "$APP_SRC" /Applications/IntelXePower.app
 chown -R root:wheel /Applications/IntelXePower.app
 chmod -R go-w /Applications/IntelXePower.app
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/IntelXePower.app
+pluginkit -a /Applications/IntelXePower.app/Contents/PlugIns/IntelXePowerWidget.appex 2>/dev/null || true
 echo "   ok  /Applications/IntelXePower.app"
 
 echo "== 4) LaunchAgent (menu bar item at login)"
 install -o root -g wheel -m 644 "$H/com.whynusn.intelxepower.plist" /Library/LaunchAgents/com.whynusn.intelxepower.plist
 launchctl bootout "gui/$UID_NUM/com.whynusn.intelxepower" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NUM" /Library/LaunchAgents/com.whynusn.intelxepower.plist
+launchctl kickstart -k "gui/$UID_NUM/com.whynusn.intelxepower" 2>/dev/null || true
 echo "   ok  com.whynusn.intelxepower"
 
 echo ""

@@ -13,6 +13,6 @@ swiftc -O -target x86_64-apple-macos26.0 -parse-as-library -application-extensio
     -framework WidgetKit -framework SwiftUI -framework AppIntents \
     -o "$APP/Contents/PlugIns/IntelXePowerWidget.appex/Contents/MacOS/IntelXePowerWidget" \
     "$H/Profile.swift" "$H/IntelXePowerWidget.swift"
-codesign -f -s - "$APP/Contents/PlugIns/IntelXePowerWidget.appex"
+codesign -f -s - --entitlements "$H/IntelXePowerWidget.entitlements" "$APP/Contents/PlugIns/IntelXePowerWidget.appex"
 codesign -f -s - "$APP"
 echo "built $APP"
