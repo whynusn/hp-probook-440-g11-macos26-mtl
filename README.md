@@ -34,6 +34,16 @@ HP ProBook 440 G11 上 macOS 26.7 的 Intel Arc 核显（Meteor Lake，8086:7D55
 
 见 [`scripts/tune.sh`](scripts/tune.sh) 和 [`scripts/com.local.intelxe.power.plist`](scripts/com.local.intelxe.power.plist)（LaunchDaemon，每 120 s 写一次）。
 
+`tune.sh` 现在按 `/Library/Application Support/IntelXePower/profile` 应用三档电源配置（[`scripts/power-profile.sh`](scripts/power-profile.sh) `cool|balanced|performance` 切换，默认 `cool`）：
+
+| 档位 | EPP | PL1 / PL2 | EET | GPU 上限 / 下限 | display boost |
+|---|---|---|---|---|---|
+| `cool`（默认，办公） | 200 | 15 W / 30 W | 开 | 1200 / 800 MHz | 关（`slpc_profile=1`） |
+| `balanced`（原 tune.sh） | 64 | 32 W / 64 W | 关 | 2200 / 1200 MHz | 开（每次错帧 2200 MHz 200 ms） |
+| `performance` | 0 | 45 W / 65 W | 关 | 2200 / 1200 MHz | 开 |
+
+`cool` 对应 Linux 的 powersave：EPP 200 + PL1 15 W + GPU 不再被 display boost 钉在 2200 MHz（0.1.7 的 `disp_boost_stats` 显示开机 62 分钟里 boosted 59.8 分钟，这是办公发热的主因）。
+
 ### 2. HybridPM：MCHBAR PL1/PL2 守护（17/35 W → 32/64 W）
 
 HP EC 会在开机和 S0ix 唤醒后把 PL1 17 W / PL2 35 W 写进 MCHBAR `0x59A0`（00:00.0），而实际生效的是 MSR `0x610` 和 MCHBAR `0x59A0` 的较低者——所以只改 MSR 0x610 没用，CPU 仍被压在 17/35 W。
