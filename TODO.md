@@ -150,6 +150,9 @@
 
 - [x] **重启验证（2026-12-29 00:44）**：`irq source filter` 生效，`early wakes 289931/289975`（99.96% 的中断都在过滤程序里提前唤醒等待者）；`jobtime` 重测：`irq->waiter 609 µs → 21.4 µs`（快 28 倍）。`->irq handled` 仍显示 12.9 ms——那是 workloop 的处理时间戳，等待者已经不在那里等了，对延迟无关。实测 present：轻负载测试程序下 gap 17.6 ms（57/s）、mark 5.8 ms、flip 5.2 ms；Capy 重负载下 gap 20.6 ms（48.6/s）、mark 7.8 ms、total 12.3 ms。用户体感：Capy 内 UI 切换响应变快。
 - [ ] **mark 剩余 ~3–4 ms 的构成**：合成 CB 的 GPU 工作 ~1.0–1.4 ms + fold + 排在它前面的应用帧（GUI 进程以 100+ fps 提交）。已做 **WSprio**（blackrion `2c5b737`，[`patches/blackrion-mtl/IntelXe-ws-prio.patch`](patches/blackrion-mtl/IntelXe-ws-prio.patch)）：WindowServer 的非媒体队列建队列时给 GuC HIGH 优先级（`debug.intelxe.ws_prio`，默认 1），让合成跳过应用帧的排队。EFI 的 IntelXe.kext 已换（见 2.6 末），**等下一次重启验证**：mark 预期 5.8 → ~2–3 ms。
+- [x] **WSprio 重启验证（2026-12-29 02:00）**：EFI 的 IntelXe.kext 即 WSprio 版（哈希一致），队列优先级生效；轻负载测试 mark 5.83 → **4.47 ms**、total 11.07 → 9.04 ms（iconservicesagent 重建图标期间测的，仍有 CPU 竞争，干净环境会更低）。**遗留**：`debug.intelxe.ws_prio` 的 `sysctl_register_oid` 忘了加进 IntelXe.cpp 的手动注册表（功能默认开，只缺 A/B 开关），下次动内核时补。
+- [x] **HP logo 卡死排查（2026-12-29 01:05）**：换 kext 后首次启动卡在 HP logo（verbose 都没出）。事后确认 EFI 里就是新 kext 且随后正常启动——卡死发生在内核启动前，kext 无法影响；结论是换 kext 后首启的偶发固件/OC 问题。对策：改 EFI 前先留 `.prev` 备份，卡 logo 先等 10 分钟再断电。
+- [x] **iconservicesagent 100% CPU 循环根治（2026-12-29 02:07）**：根因是 `NVMTL_SPARSE_TEXTURES=1` 让翻译器拒绝 `sparse_color::resident()` 的 shader，图标重建每次开机循环 5–15 分钟（这次 15+ 分钟、18 次拒绝、杀进程才停）。已从 `/Library/GPUBundles/nvmtl/nvrm610.conf` 移除两个 SPARSE 行（备份 `~/.capy/work/nvrm610.conf.bak-sparse`，配置里留了注释），重启 agent 后重建 1.5 分钟正常结束、0 拒绝。稀疏纹理在本机的实际收益未知，代价明确——除非专门 A/B，否则不再开。
 - [ ] 若 WSprio 生效后 flip（等 vblank ~4.5–5 ms）成为新短板：评估把 vblank 等待与下一帧的合成重叠（改 NMXAccel 完成事务的时机，实验性）。
 - [ ] 若 mark 下降到位后 flip（等 vblank ~4.6 ms）成为新短板：评估 440 闭源栈的直提交/直翻转路径移植（见 3.3）。
 - [ ] passtime 诊断流程写进 [`docs/performance.md`](docs/performance.md) 第 8 节（已写）。
