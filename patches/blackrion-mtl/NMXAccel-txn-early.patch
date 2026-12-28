@@ -1,0 +1,94 @@
+diff --git a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+index 71f550b..c336f31 100644
+--- a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
++++ b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+@@ -4581,6 +4581,7 @@ struct NMXIopAsync {
+     unsigned long long cookie;      // the flip/home in flight; a completion with another cookie is stale
+     bool awaitFlip; int flipKind;   // waiting for IntelXeFB's completion; 2 = flip to a slot, 3 = home after a copy
+     bool finishPending;             // that completion came: the worker finishes the frame (never on IntelXeFB's VBL thread)
++    bool finishedEarly;             // txn_early: the transaction completed at arm; this flip's completion is stale
+     uint64_t t0;
+     uint64_t armAt, seenAt;         // debug.nmxaccel_present_us: the flip armed, and seen on the panel (0: not this frame)
+ };
+@@ -4655,6 +4656,15 @@ static bool nmxFinish(NMXIopAsync *e, bool inWorker)
+ // is finished on IntelXeFB's VBL thread, without the worker's wake-up; 0 (default) = always on the worker
+ static int gNmxFinishDirect = 0;
+ static SInt64 gCntNmxFinDirect;
++// presentcost2 (txn_early): debug.nmxaccel_txn_early, 1 = the transaction completes when the flip is ARMED, not when it
++// is seen on the panel: WindowServer may encode the next frame while this one waits for its vblank (the flip wait of
++// debug.nmxaccel_present_us leaves the critical path). The completion that arrives later is stale (finishedEarly), so
++// the flip is counted at arm and its flip stage is measured to the completion without finishing anything. No VRR here
++// (the panel reports no Adaptive-Sync), so the completions carry no timing stamps to confuse. 0 (default) = complete at
++// the panel, as 0.1.8's vrrpace built it. WindowServer may hand the composite surface back for reuse as soon as the
++// transaction completes, so with 1 a surface that is still scanning out can be re-rendered into: watch for tearing in
++// the A/B and turn it back off (runtime).
++static int gNmxTxnEarly = 0;
+ // IntelXeFB, from its VBL callback (or its stop): the flip/home armed with this cookie is on the panel (0), late (-1:
+ // 100 ms without PLANE_SURFLIVE showing it), abandoned for a mode change or unmap (-2), or the framebuffer stopped (-3).
+ // The frame is finished on the worker: signalTransactionInterrupt may present the next frame from inside the family,
+@@ -4666,9 +4676,13 @@ static void nmxFlipDone(void *ctx, unsigned long long cookie, int status)
+     const uint64_t at = mach_absolute_time();
+     void *pipe = nullptr;
+     IOLockLock(gNmxAsLock);
+-    const bool mine = e->awaitFlip && cookie == e->cookie;
++    const bool mine = e->awaitFlip && cookie == e->cookie && !e->finishedEarly;
+     const int kind = e->flipKind;
+     const NmxFinishRoute route = nmxFinishRoute(mine, status, kind, e->next != nullptr, gNmxFinishDirect);
++    if (route == kNmxFinIgnore && e->finishedEarly && cookie == e->cookie) {   // txn_early: measure the flip stage only
++        nmxStage(kNmxStFlip, e->armAt, at);
++        e->armAt = 0;
++    }
+     if (route == kNmxFinWorker) { e->awaitFlip = false; e->finishPending = true; }
+     else if (route == kNmxFinDirect) {
+         // finished here, in the same hold of the lock that saw nothing queued (nmx_finish_route.h): the stages first,
+@@ -4812,7 +4826,12 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
+                 }
+                 const int armed = nmxArm(e, &r);
+                 if (armed >= 0) OSCompareAndSwap(0, 1, (volatile UInt32 *)&gNmxEverFlipped);
+-                if (armed > 0) return true;
++                if (armed > 0) {
++                    if (!gNmxTxnEarly) return true;   // stock: IntelXeFB's completion finishes the frame at the panel
++                    e->finishedEarly = true;   // txn_early: the transaction completes at arm; the later completion is stale
++                    OSAddAtomic64(1, &gCntNmxFlips); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[e->head]);
++                    return false;   // the run loop finishes the transaction now (WindowServer may encode the next frame)
++                }
+                 if (armed == 0) {   // display asleep: armed, counted as presented
+                     OSAddAtomic64(1, &gCntNmxFlips); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[e->head]);
+                     return false;
+@@ -4832,7 +4851,9 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
+     // and the frame completes once it is live (it was written before the plane reads it, so it does not tear)
+     NMXScanout r; bzero(&r, sizeof r);
+     r.op = 3;
+-    return nmxArm(e, &r) > 0;
++    const int armed = nmxArm(e, &r);
++    if (gNmxTxnEarly && armed > 0) { e->finishedEarly = true; OSAddAtomic64(1, &gCntNmxHome); return false; }
++    return armed > 0;
+ }
+ static void nmxIopAsyncRun(void *p0, void *)
+ {
+@@ -5011,6 +5032,17 @@ static int nmxaccel_finish_direct_sysctl SYSCTL_HANDLER_ARGS
+ }
+ SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_finish_direct, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nmxaccel_finish_direct_sysctl, "I",
+             "presentcost: 1 = a flip on the panel with no frame queued behind it completes on IntelXeFB's VBL thread (no worker hop); 0 = on the worker (default)");
++static int nmxaccel_txn_early_sysctl SYSCTL_HANDLER_ARGS
++{
++    int v = gNmxTxnEarly;
++    int err = sysctl_handle_int(oidp, &v, 0, req);
++    if (err || !req->newptr) return err;
++    if (v != 0 && v != 1) return EINVAL;
++    gNmxTxnEarly = v;
++    return 0;
++}
++SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_txn_early, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nmxaccel_txn_early_sysctl, "I",
++            "presentcost2: 1 = the transaction completes when the flip is armed (the next frame is encoded while this one waits for its vblank; watch for tearing); 0 = at the panel (default)");
+ NVACCEL_CNT(nmxaccel_finish_direct_frames, gCntNmxFinDirect, "frames finished on IntelXeFB's VBL thread (nmxaccel_finish_direct)");
+ NVACCEL_CNT(nmxaccel_async_queued,   gCntNmxQueued,      "presents that queued behind a frame still in flight past a refresh and a quarter");
+ NVACCEL_CNT(nmxaccel_async_drop,     gCntNmxDrop,        "queued frames replaced by a newer one (never shown)");
+@@ -5173,6 +5205,7 @@ static void nmxInstallSysctl()
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async);          sysctl_register_oid(&sysctl__debug_nmxaccel_flip);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async_frames);   sysctl_register_oid(&sysctl__debug_nmxaccel_present_us);   sysctl_register_oid(&sysctl__debug_nmxaccel_async_queued); sysctl_register_oid(&sysctl__debug_nmxaccel_depth);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_finish_direct);   sysctl_register_oid(&sysctl__debug_nmxaccel_finish_direct_frames);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_txn_early);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async_drop);     sysctl_register_oid(&sysctl__debug_nmxaccel_async_wait_us);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async_lost);     sysctl_register_oid(&sysctl__debug_nmxaccel_marks);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_waits);     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_timeouts);

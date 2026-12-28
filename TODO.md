@@ -153,7 +153,12 @@
 - [x] **WSprio 重启验证（2026-12-29 02:00）**：EFI 的 IntelXe.kext 即 WSprio 版（哈希一致），队列优先级生效；轻负载测试 mark 5.83 → **4.47 ms**、total 11.07 → 9.04 ms（iconservicesagent 重建图标期间测的，仍有 CPU 竞争，干净环境会更低）。**遗留**：`debug.intelxe.ws_prio` 的 `sysctl_register_oid` 忘了加进 IntelXe.cpp 的手动注册表（功能默认开，只缺 A/B 开关），下次动内核时补。
 - [x] **HP logo 卡死排查（2026-12-29 01:05）**：换 kext 后首次启动卡在 HP logo（verbose 都没出）。事后确认 EFI 里就是新 kext 且随后正常启动——卡死发生在内核启动前，kext 无法影响；结论是换 kext 后首启的偶发固件/OC 问题。对策：改 EFI 前先留 `.prev` 备份，卡 logo 先等 10 分钟再断电。
 - [x] **iconservicesagent 100% CPU 循环根治（2026-12-29 02:07）**：根因是 `NVMTL_SPARSE_TEXTURES=1` 让翻译器拒绝 `sparse_color::resident()` 的 shader，图标重建每次开机循环 5–15 分钟（这次 15+ 分钟、18 次拒绝、杀进程才停）。已从 `/Library/GPUBundles/nvmtl/nvrm610.conf` 移除两个 SPARSE 行（备份 `~/.capy/work/nvrm610.conf.bak-sparse`，配置里留了注释），重启 agent 后重建 1.5 分钟正常结束、0 拒绝。稀疏纹理在本机的实际收益未知，代价明确——除非专门 A/B，否则不再开。
-- [ ] 若 WSprio 生效后 flip（等 vblank ~4.5–5 ms）成为新短板：评估把 vblank 等待与下一帧的合成重叠（改 NMXAccel 完成事务的时机，实验性）。
+- [ ] ~~若 WSprio 生效后 flip（等 vblank ~4.5–5 ms）成为新短板~~ → **已做：presentcost2**（blackrion `6f04239` + `411a993`，NMXAccel，/Library/Extensions 不碰 EFI）：
+  - `debug.nmxaccel_txn_early=1`：事务在 flip 排队（arm）时就完成，不等上屏——等 vblank 的 4.9 ms 移出关键路径，WindowServer 可以边等边编下一帧。迟到的完成按过期处理（只补测 flip 阶段耗时）。风险：合成 surface 复用时的撕裂（社区 WTL#31 在"等更久"方向见过残影），带运行时开关可随时关；
+  - `debug.nmxaccel_async_no_wait=1`：上一帧还在飞时，提交不再占住 WindowServer 最多 1.25 个刷新周期（nmxIopAsyncStart 的等待循环——**这才是每帧串行的真正源头**，采样里 WS 主线程卡在事务 ioctl 就是它），改为立即排队，让下一帧的编码与 present 重叠。两项叠加，理论帧周期 → max(编码时间, vblank 节拍)。
+- [x] **社区调研（2026-12-29 03:45）**：CASyncFix（Lilu 插件，修 QuartzCore finish_every=128 的周期性 waitUntilCompleted + SkyLight 玻璃窗口强制展平）——装上后在本机**负优化**（WS CPU 45→166%，mark 5→14 ms，描述符回收速率×45：取消背压后 WindowServer 空转），已在 config 禁用（文件保留，`-casyncoff` 同效）；同款 125H 社区参考：bayernliga123（90Hz 67.9% 准时帧）、samwu07（wsmark → 拖动 58-60 fps）；零拷贝 flip 是 XeGfx 系已验证的远期方向；HP EC PL4 守护我们已有（hpm-mch 版 HybridPM，MSR 0x601 floor 109W，fixes=0 健康）。
+- [x] **dirty-mark 批量化评估（原计划第 3 项）**：实测 mark 路径每帧 ~1.4 次 ioctl（上游 #566 已按 surface+plane 去重），批量化要改 Mesa→IntelXe.kext 三层（EFI 风险），收益 +1–2 fps——**不做**，性价比不成立。
+- [ ] stage3f 后待验证：CASyncFix 禁用生效（WS ~45%）、txn_early + async_no_wait 的拖动 A/B（15 秒拖动 + 撕裂检查）。
 - [ ] 若 mark 下降到位后 flip（等 vblank ~4.6 ms）成为新短板：评估 440 闭源栈的直提交/直翻转路径移植（见 3.3）。
 - [ ] passtime 诊断流程写进 [`docs/performance.md`](docs/performance.md) 第 8 节（已写）。
 

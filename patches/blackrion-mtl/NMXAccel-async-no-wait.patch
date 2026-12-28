@@ -1,0 +1,56 @@
+diff --git a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+index c336f31..5c3c26d 100644
+--- a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
++++ b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+@@ -4665,6 +4665,9 @@ static SInt64 gCntNmxFinDirect;
+ // transaction completes, so with 1 a surface that is still scanning out can be re-rendered into: watch for tearing in
+ // the A/B and turn it back off (runtime).
+ static int gNmxTxnEarly = 0;
++// presentcost2 (async_no_wait): debug.nmxaccel_async_no_wait, 1 = a submit while a frame is in flight queues at once
++// instead of holding WindowServer up to a refresh and a quarter (nmxIopAsyncStart). Pairs with txn_early.
++static int gNmxAsyncNoWait = 0;
+ // IntelXeFB, from its VBL callback (or its stop): the flip/home armed with this cookie is on the panel (0), late (-1:
+ // 100 ms without PLANE_SURFLIVE showing it), abandoned for a mode change or unmap (-2), or the framebuffer stopped (-3).
+ // The frame is finished on the worker: signalTransactionInterrupt may present the next frame from inside the family,
+@@ -4942,10 +4945,14 @@ static bool nmxIopAsyncStart(NVDisplayPipe *pipe, IOService *fb, unsigned head,
+         __atomic_store_n(&e->busy, 0, __ATOMIC_RELEASE);
+         lost = true;
+     }
+-    if (e->busy && gNmxDepth < 2) {
++    if (e->busy && !gNmxAsyncNoWait && gNmxDepth < 2) {
+         // the previous frame is still waiting for its GPU work or its flip: give it up to a refresh and a quarter, then
+         // queue this one behind it instead of holding WindowServer longer (nvAccelIopAsyncStart's bound)
+         // (IntelXeFB publishes NVRMFlipWaitUs from its mode; an older one does not, and 50 ms is no bound at 144-180 Hz)
++        // presentcost2 (debug.nmxaccel_async_no_wait, default 0): skip this wait entirely and queue at once, so the
++        // submit never holds WindowServer while an earlier frame is in flight - the frame loop then overlaps the encode
++        // with the present (with txn_early the flip wait is out of the worker's way too). Stock holds WindowServer here
++        // for up to a refresh and a quarter, which is what made every frame serial.
+         uint64_t us = nvAccelFlipWaitUs(fb);
+         if (us >= 50000) us = 8000;
+         uint64_t end = 0; clock_interval_to_deadline((uint32_t)us, kMicrosecondScale, &end);
+@@ -5043,6 +5050,17 @@ static int nmxaccel_txn_early_sysctl SYSCTL_HANDLER_ARGS
+ }
+ SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_txn_early, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nmxaccel_txn_early_sysctl, "I",
+             "presentcost2: 1 = the transaction completes when the flip is armed (the next frame is encoded while this one waits for its vblank; watch for tearing); 0 = at the panel (default)");
++static int nmxaccel_async_no_wait_sysctl SYSCTL_HANDLER_ARGS
++{
++    int v = gNmxAsyncNoWait;
++    int err = sysctl_handle_int(oidp, &v, 0, req);
++    if (err || !req->newptr) return err;
++    if (v != 0 && v != 1) return EINVAL;
++    gNmxAsyncNoWait = v;
++    return 0;
++}
++SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_async_no_wait, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nmxaccel_async_no_wait_sysctl, "I",
++            "presentcost2: 1 = a submit while a frame is in flight queues at once (does not hold WindowServer up to a refresh and a quarter); 0 = stock wait (default)");
+ NVACCEL_CNT(nmxaccel_finish_direct_frames, gCntNmxFinDirect, "frames finished on IntelXeFB's VBL thread (nmxaccel_finish_direct)");
+ NVACCEL_CNT(nmxaccel_async_queued,   gCntNmxQueued,      "presents that queued behind a frame still in flight past a refresh and a quarter");
+ NVACCEL_CNT(nmxaccel_async_drop,     gCntNmxDrop,        "queued frames replaced by a newer one (never shown)");
+@@ -5206,6 +5224,7 @@ static void nmxInstallSysctl()
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async_frames);   sysctl_register_oid(&sysctl__debug_nmxaccel_present_us);   sysctl_register_oid(&sysctl__debug_nmxaccel_async_queued); sysctl_register_oid(&sysctl__debug_nmxaccel_depth);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_finish_direct);   sysctl_register_oid(&sysctl__debug_nmxaccel_finish_direct_frames);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_txn_early);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_async_no_wait);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async_drop);     sysctl_register_oid(&sysctl__debug_nmxaccel_async_wait_us);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_async_lost);     sysctl_register_oid(&sysctl__debug_nmxaccel_marks);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_waits);     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_timeouts);
