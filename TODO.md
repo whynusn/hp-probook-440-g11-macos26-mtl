@@ -38,8 +38,10 @@
 - ✅ **官方 0.1.8 translator 字节一致**（sha256 `c3aaddbd…`，不重签）：复用 `/Library/GPUBundles/nvmtl/spvcache` 里 163 个官方 0.1.8 缓存条目，消除重启后的冷缓存编译风暴（spvcache key = translator 文件 sha256）。
 - ✅ **nullmoth 3.0/3.1**、**PR #16 framebuffer-fetch overlap 检查 5–15×**、**Safari 硬解**（`intelxedec-webkit`）、**摄像头 4:2:2**、**Chromium 157+ GPU sandbox**、**Zink/Vulkan**、**Metal 4**（opt-in，`mtl4_e2e` 50 PASS / 2 FAIL，暂不启用）。
 - ✅ **用户态 opt-in**：`INTELXEDEC_DIRECT=all`、`NVMTL_ICB_DGC=1`、`NVMTL_SPARSE_TEXTURES=1`、`NVMTL_SPARSE_TIER2=1`、`ANV_UFENCE=1`（见 2.3）。
+- ✅ **沙盒 WebKit GPU 进程的 Metal 驱动**（stage3d）：blackrion stage3 把插件放 `/Library/GPUBundles/NVMTLDriver.bundle` + `NVMTLDriver.use-library`，`com.apple.WebKit.GPU`（Clash Verge/Safari）的沙盒禁止 mmap `/Library`，加载失败 → 软件渲染 200% CPU。改为系统卷副本（`/System/Library/Extensions/NVMTLDriver.bundle` = blackrion 插件 + 我们的 Mesa + 官方 translator）+ `/Library` 副本改名 `NVMTLDriverLib.bundle`、删 `use-library` → NMXAccel 发布 `MetalPluginName="NVMTLDriver"`（系统卷）。
+- ✅ **cool 档 display boost 改用 plain lease**（stage3d）：adaptive 规则在本机（错帧由 present 相位决定）总判 ineffective 并 hold-off；cool 设 `disp_boost_adapt=0`，每次错帧续 200 ms 的 RP0 2200 lease，错帧停止 200 ms 后回 slpc_max 1200。
 - ⬜ **MPS 管线编译失败**（Spotlight/mediaanalysisd `MPSLibrary::MPSKey_Compile → MTLReportFailure` SIGABRT）：440 0.1.7 栈同样出现，属 0.1.8 用户态插件/翻译器独立问题，未修。
-- ⬜ **iconservicesagent 100% CPU**：新栈上仍偶发（生成图标时），未定位。
+- ⬜ **iconservicesagent 100% CPU**：新栈上仍持续（RenderBox `precondition failure` 循环，CoreImage 生成图标），未定位。
 - ⬜ **`NVMTL_GUC_LOW_LATENCY`**（`/Library/GPUBundles/NVMTLDriver.low-latency`）：默认关；上游记录 B580 上开它后 6 次运行 3 次 CAT error + GT reset（原因未明），本机暂不启用。
 - ⬜ **`NVMTL_ASYNC_TEX_UPLOAD=1`**、**`NVMTL_CS_HAZARD=1`**、**`NVMTL_CONC_NO_BARRIER=1`**、**`NVMTL_BUFREUSE_ANYTIME=1`**：默认关的 opt-in，未在本机 A/B。
 

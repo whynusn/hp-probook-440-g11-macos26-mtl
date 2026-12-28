@@ -427,7 +427,7 @@ index 445648e..ff4cc26 100644
  
  int main() { cursorDdb(); gop(); edidSize(); panel(); puts("MTL display checks passed"); }
 diff --git a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
-index f7de4cc..cfcee8c 100644
+index f7de4cc..71f550b 100644
 --- a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
 +++ b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
 @@ -2411,7 +2411,12 @@ static int gSurfGpuOn = 1;
@@ -461,7 +461,15 @@ index f7de4cc..cfcee8c 100644
  SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_wait_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest swap wait for a composite, us");
  static SInt64 gCntIopAsync, gCntIopAsyncRefused, gCntIopAsyncDrop;
  SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_async, CTLFLAG_RW | CTLFLAG_LOCKED, &gIopAsync, 0, "1 = the swap runs on a thread call and completes through signalTransactionInterrupt (Apple's shape); 0 = the earlier synchronous flip");
-@@ -2563,6 +2569,7 @@ static void nvaccelInstallSysctl(void)
+@@ -2532,6 +2538,7 @@ static void nvaccelInstallSysctl(void)
+     sysctl_register_oid(&sysctl__debug_nmxaccel_scanout_copies); sysctl_register_oid(&sysctl__debug_nmxaccel_copy_forwards);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_gamma);       sysctl_register_oid(&sysctl__debug_nmxaccel_gamma_loads);
+     sysctl_register_oid(&sysctl__debug_nmxaccel_gamma_fail);  sysctl_register_oid(&sysctl__debug_nmxaccel_color_unhandled);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_surf_wait_ms);
+     nmxInstallSysctl();
+     gSysctlInstalled = true;
+ #else
+@@ -2563,6 +2570,7 @@ static void nvaccelInstallSysctl(void)
      sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu);    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_on);
      sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_waits);
      sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_wait_max_us);
@@ -469,7 +477,7 @@ index f7de4cc..cfcee8c 100644
      sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_refused); sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_drop);
      sysctl_register_oid(&sysctl__debug_nvaccel_iop_late);
      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h0);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h1);
-@@ -3186,11 +3193,11 @@ void NVResource::pageoff(IOAccelEvent *ev, bool a1, bool *out, unsigned long lon
+@@ -3186,11 +3194,11 @@ void NVResource::pageoff(IOAccelEvent *ev, bool a1, bool *out, unsigned long lon
          // (the copy into them rides the GPU job that wrote the surface). A CPU lock - a screenshot, a window or Dock
          // capture - waits for that mark as a normal IOSurfaceLock waits for the GPU on Apple's drivers, instead of the
          // plugin guessing at commit which surfaces are captures (NMXSurfaceWaitAll). Bounded: nvSurfWaitReady gives up
@@ -483,7 +491,7 @@ index f7de4cc..cfcee8c 100644
          }
  #endif
          IOAccelResource2::pageoff(ev, a1, out, a3);
-@@ -4007,8 +4014,8 @@ IOReturn NVAccel::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1,
+@@ -4007,8 +4015,8 @@ IOReturn NVAccel::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1,
   * (nvmtl_ws_mark_pending / nvmtl_ws_mark_ready, the "late" ordering NMXAccel gets because it does not publish
   * NVAccelSurfaceWait as NVAccel). With the marks taken, commitAndWaitUntilSubmitted only waits until scheduled, and both
   * per-frame waits on WindowServer's main thread go (the composite, and CoreDisplay's DisplaySurface::AccessComplete).
@@ -494,7 +502,7 @@ index f7de4cc..cfcee8c 100644
   * (isTransactionComplete stays false while the worker is busy; signalTransactionInterrupt makes the family ask again),
   * which is the shape nullmoth's NVIDIA pipe already uses for its flips (nvAccelIopAsyncRun).
   *   Why the plugin's mark and not the GPU's own fence (an xe syncobj point or the exec's seqno): the copy path reads
-@@ -4780,7 +4787,7 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
+@@ -4780,7 +4788,7 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
      nmxStage(kNmxStMark, markAt, mach_absolute_time());
      if (!markReady) {   // the composite did not finish in 100 ms: shown as it is (the plugin's GPU is hung)
          const SInt64 n = OSAddAtomic64(1, &gCntNmxMarkLate);
@@ -503,7 +511,7 @@ index f7de4cc..cfcee8c 100644
      }
      NVAccel *a = NVAccel::gAccel;
      if (!a) return false;
-@@ -5010,7 +5017,7 @@ NVACCEL_CNT(nmxaccel_async_wait_us,  gCntNmxWaitUs,      "microseconds WindowSer
+@@ -5010,7 +5018,7 @@ NVACCEL_CNT(nmxaccel_async_wait_us,  gCntNmxWaitUs,      "microseconds WindowSer
  NVACCEL_CNT(nmxaccel_async_lost,     gCntNmxLost,        "frames released because the framebuffer never completed their flip in 500 ms");
  NVACCEL_CNT(nmxaccel_marks,          gCntSurfMarks,      "WindowServer GPU marks taken (pending + ready)");
  NVACCEL_CNT(nmxaccel_mark_waits,     gCntSurfWaits,      "presents (and copies) that waited for their surface's GPU work");

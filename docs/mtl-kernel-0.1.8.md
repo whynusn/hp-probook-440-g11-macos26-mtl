@@ -183,3 +183,56 @@ log show --last 10m --style compact --predicate 'eventMessage CONTAINS "descript
 sysctl debug.intelxefb_pminfo               # CUR_WM_SAGV/CUR_WM1-5/PLANE_WM1_0/PLANE_WM1_SAGV/PLANE_BUF_CFG1/underruns
 sysctl debug.intelxefb_blinfo               # mode mtl-pwm, errors 0
 ```
+
+## 2026-12-28 22:20 重启后验证与下一轮（stage3d）
+
+stage3c 重启后验证：
+
+- `debug.nmxaccel_mark_timeouts: 0`（`mark_wait_max_us 432000`，800 ms wait 生效，不再 100 ms 超时翻未画完的帧）。
+- `debug.intelxe.disp_boost_max_mhz: 2200`，`disp_boost_stats` 出现 `steps 1500/1850/2200`，boost 时 `debug.intelxe.sensors` 实测 `act 1850` → `act 2200`（GuC 接受 min > max，按固定频率跑）。
+- spvcache：173 个条目全部 `c3aaddbd`（163 个官方 0.1.8 缓存 + 启动时新编译 10 个），缓存复用生效。
+- 插件日志：app 进程 `descriptor model BUFFER asked by default (a build with DESC_DEFAULT=buffer)`；WindowServer `descriptor model CLASSIC (descriptor sets; default for WindowServer)`。
+- `debug.intelxefb_pminfo`：`CUR_WM_SAGV 0x80020018`、`CUR_WM1-5 0`、`PLANE_WM1_0 0x8000802b`、`PLANE_WM1_SAGV 0x80010055`、`underruns 0`；`blinfo` 正常。
+- 但 `debug.nmxaccel_surf_wait_ms` 不存在：注册语句写在了 `#else`（非 NMX_ACCEL）分支，已移到 `#ifdef NMX_ACCEL` 分支并重编 NMXAccel（commit `4251c2f`）。
+
+用户反馈：有一些改善，但没有突破性提升。进一步定位到两个大问题：
+
+### 问题 A：沙盒化的 WebKit GPU 进程加载不到 Metal 驱动（软件渲染 200% CPU）
+
+`com.apple.WebKit.GPU`（Clash Verge 的 WKWebView 界面、Safari 等）日志：
+
+```
+Error loading /Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver (65):
+dlopen(...): tried: '/Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver'
+(file system sandbox blocked mmap() of ...)
+```
+
+`com.apple.WebKit.GPUProcess.sb` 只允许从 `/System/Library/{Extensions,...}`、`/usr/lib` 和 cryptex 映射代码。blackrion `xe-mtl.sh stage3` 把插件装在 `/Library/GPUBundles/NVMTLDriver.bundle` 并创建 `NVMTLDriver.use-library`，NMXAccel 因此发布 `MetalPluginName="../../../Library/GPUBundles/NVMTLDriver"`；Metal 先找 `/Library/GPUBundles` 再找 `/System/Library/Extensions`，且不会回退 → WebKit GPU 进程没有 Metal 设备，退回 CPU 软件渲染（实测 200% CPU，Clash Verge 窗口）。
+
+旧栈的 `ssv-install.sh` 方案正是为此：系统卷 `/System/Library/Extensions/NVMTLDriver.bundle` 放一份副本，`/Library` 副本改名 `NVMTLDriverLib.bundle`（不遮蔽系统副本），删掉 `NVMTLDriver.use-library` → NMXAccel 发布 `MetalPluginName="NVMTLDriver"`（Metal 在 `/System/Library/Extensions` 解析）→ 所有进程（含沙盒）都加载系统卷副本。
+
+修复（stage3d）：用 `~/.capy/work/ssv-mtl/` 构建系统卷布局：官方 0.1.8 system-layout（可重定位的 Mesa/编解码库 + 官方 translator `c3aaddbd`）替换成我们的 blackrion 插件（`DESC_DEFAULT_BUFFER=1` + UMA surfvram）和我们的 Mesa（`c6ad988e`，与 `/Library/GPUBundles/nvmtl` 一致），重签、重算 SHA256SUMS，`ssv-install.sh --apply` 装进系统卷并 bless 新快照；`/Library/GPUBundles/NVMTLDriver.bundle` 改名 `NVMTLDriverLib.bundle`，删除 `NVMTLDriver.use-library`。
+
+### 问题 B：cool 档 adaptive display boost 大部分时间在 hold-off
+
+`disp_boost_stats`（22:20）：`a_grants 45 a_renewals 495 stepups 32 stepdowns 3 effective 5 ineffective 21 inconclusive 5 tops 2 held 5972 hold_total_ms 379000`。原因：本机错帧率由 app 的 present 相位决定（present 到下一个 vblank 平均只有 4.17 ms，GPU 工作 7–14 ms 几乎必然错过下一个 vblank），即使升到 2200 错帧率仍高于 base 的 50%，adaptive 规则判 `ineffective` 后 hold-off（2 s 起、翻倍到 30 s），GPU 大部分时间仍在 1200。实测 balanced（1650 MHz）31 fps vs cool（1200 MHz）24 fps。
+
+修复：cool 档 `disp_boost_adapt=0`（0.1.7 的 plain lease：每次错帧续 200 ms 的 RP0 2200 lease，错帧停止 200 ms 后回到 slpc_max 1200；`disp_boost_max_mhz=2200` 仍生效）。balanced/performance 保持 adaptive=1。
+
+### stage3d 安装内容（等重启验证）
+
+- `NMXAccel.kext`：`debug.nmxaccel_surf_wait_ms` 注册修复（`89e495b9`）。
+- `tune.sh`：cool `disp_boost_adapt=0`。
+- 系统卷 `/System/Library/Extensions/NVMTLDriver.bundle`：blackrion 插件（`dd6ec1ce`）+ 我们的 Mesa（`c6ad988e`）+ 官方 translator（`c3aaddbd`）+ 官方可重定位编解码库。
+- `/Library/GPUBundles/NVMTLDriverLib.bundle`（原 `NVMTLDriver.bundle` 改名），无 `NVMTLDriver.use-library`。
+
+重启后验证：
+
+```sh
+ioreg -r -c NMXAccel -d 1 -w0 | grep -E 'MetalPluginName|NMXMetalPluginFrom'   # NVMTLDriver / system volume
+sysctl debug.nmxaccel_surf_wait_ms                                            # 800
+sysctl debug.intelxe.disp_boost_adapt debug.intelxe.disp_boost_max_mhz        # 0 / 2200
+sysctl debug.intelxe.disp_boost_stats                                         # grants/renewals/boosted_ms 增长，adapt 0
+ps -Ao pid,pcpu,comm | grep -E 'WebKit.GPU|iconservicesagent'                 # WebKit GPU 不再 200%
+log show --last 5m --style compact --predicate 'process == "com.apple.WebKit.GPU" AND eventMessage CONTAINS "NVMTL"'  # descriptor model BUFFER
+```
