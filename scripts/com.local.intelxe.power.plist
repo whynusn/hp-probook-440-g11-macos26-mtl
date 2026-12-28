@@ -7,5 +7,7 @@
     <array><string>/bin/sh</string><string>/Library/Application Support/IntelXePower/tune.sh</string></array>
     <key>RunAtLoad</key><true/>
     <key>StartInterval</key><integer>120</integer>
+    <key>WatchPaths</key>
+    <array><string>/Library/Application Support/IntelXePower/profile</string></array>
 </dict>
 </plist>

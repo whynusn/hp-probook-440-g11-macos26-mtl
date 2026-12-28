@@ -44,6 +44,8 @@ HP ProBook 440 G11 上 macOS 26.7 的 Intel Arc 核显（Meteor Lake，8086:7D55
 
 `cool` 对应 Linux 的 powersave：EPP 200 + PL1 15 W + GPU 不再被 display boost 钉在 2200 MHz（0.1.7 的 `disp_boost_stats` 显示开机 62 分钟里 boosted 59.8 分钟，这是办公发热的主因）。
 
+**图形界面**：[`app/IntelXePower/`](app/IntelXePower/) 是一个菜单栏 App + 控制中心控件（`ControlWidget`，macOS 26）：菜单栏图标（雪花/闪电/火焰）点开可选 Cool / Balanced / Performance；控制中心里添加「Cool 模式」开关（开 = cool，关 = balanced）。App 只写 `/Library/Application Support/IntelXePower/profile`（`root:staff 664`），LaunchDaemon 通过 `WatchPaths` 监听该文件立即运行 `tune.sh`，不需要 sudo。构建：`app/IntelXePower/build.sh`；安装：`sudo sh scripts/install-power-app.sh`（装 `/Applications/IntelXePower.app`、LaunchAgent、带 WatchPaths 的 LaunchDaemon）。
+
 ### 2. HybridPM：MCHBAR PL1/PL2 守护（17/35 W → 32/64 W）
 
 HP EC 会在开机和 S0ix 唤醒后把 PL1 17 W / PL2 35 W 写进 MCHBAR `0x59A0`（00:00.0），而实际生效的是 MSR `0x610` 和 MCHBAR `0x59A0` 的较低者——所以只改 MSR 0x610 没用，CPU 仍被压在 17/35 W。
