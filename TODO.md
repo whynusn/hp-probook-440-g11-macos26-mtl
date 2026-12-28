@@ -64,19 +64,21 @@
 - [x] **pacing**（`IntelXeFBPacing.h`、`intelxefb_pacing`）、**scaler late detach**（`intelxefb_scaler_late_detach=0` 默认）、**wa_skip**（`intelxefb_wa_skip=0` 默认）、**gpuscale**（`intelxefb_gpuscale=0` 默认，opt-in `nvram intelxefb-gpuscale=1`）。
 - ➖ 不适用：`edidhpd`（热插拔 EDID 重读，eDP 内屏无热插拔）、第二 pipe（pipe B，单屏）、multi-head NMXAccel（`nmxheads=1`，单屏）、v0.1.9-test1 的 5120×2880 HiDPI backing（4K 面板才需要）。
 
-### 2.3 用户态 opt-in 开关（0.1.8 已装，未在本机测过）
+### 2.3 用户态 opt-in 开关（2026-12-28 已在本机 A/B 实测）
 
-写进 `/Library/GPUBundles/nvmtl/nvrm610.conf`（或进程环境变量 + `NVMTL_PROCESS_ENV=1`）：
+写进 `/Library/GPUBundles/nvmtl/nvrm610.conf`（`scripts/nvmtl-conf.sh` 写入并备份原文件；单进程测试用环境变量 + `NVMTL_PROCESS_ENV=1`）。测试程序用上游 `user/tests/metal/*.m`、`user/tests/vulkan/*.c` 现场编译（`~/.capy/work/tests`）。
 
-- [ ] `NVMTL_METAL4=1`（Metal 4 layer：commit feedback、depth/stencil、跨 command buffer 的 pass、acceleration structures；上游未在 B580 跑过）。
-- [ ] `NVMTL_ICB_DGC=1`（GPU-encoded ICB / DGC，减少 draw 数；实验性）。
-- [ ] `ANV_UFENCE=1`（ANV user-fence completion，跳过中断→syncobj→唤醒）。
-- [ ] `NVMTL_FENCE_SPIN_US=100`、`NVMTL_IMPORT_UNALIGNED=1`、`NVMTL_SHARED_VRAM=1`。
-- [ ] `NVMTL_SPARSE_TEXTURES=1` / `NVMTL_SPARSE_TIER2=1`。
-- [ ] `NVMTL_DB_KEEP=0`、`NVMTL_DB_BUFOFF=0`。
-- [ ] `NVMTL_SCANOUT_READBACK=1`（phase 4 截图出现旧帧时的回退开关）。
-- [ ] `NVMTL_YUV422=0`（关掉摄像头 4:2:2 格式）。
-- [ ] `INTELXEDEC_DIRECT=h264,hevc,av1,vp9`：当前 `nvrm610.conf` 里是 `INTELXEDEC_DIRECT=0`（440 0.1.7 的配置，为 MTL 关掉了 direct Vulkan Video decode）→ 试开 direct 路径（0.1.5+ 优化，Safari 硬件解码）。
+- [x] `INTELXEDEC_DIRECT=all`：**已启用**。4K HEVC 60 帧：libavcodec 64.3 fps / 5.72 ms CPU 每帧 → direct 82–94 fps / 2.0–2.3 ms，0 错误（原 conf 是 440 留下的 `INTELXEDEC_DIRECT=0`）。
+- [x] `NVMTL_ICB_DGC=1`：**已启用**。`mtl_gpu_icb2` 12 PASS / 0 FAIL（不开时拒绝，exit 2）。
+- [x] `NVMTL_SPARSE_TEXTURES=1` + `NVMTL_SPARSE_TIER2=1`：**已启用**。`mtl_sparse` 106/106、`mtl_sparse_buffer` 27/27、`mtl_sparse_tier2` 21/21。
+- [x] `ANV_UFENCE=1`：**已启用**（`scripts/com.whynusn.anvufence.plist` LaunchAgent 登录时 `launchctl setenv ANV_UFENCE 1`）。`vkfence_lat` submit→wait p50 52.6 → 28.6 µs、p99 2963 → 339 µs；`vk_smoke`、`vksparse` 117/117 通过，user fence 0 fault。注意：ANV 直接读环境变量，`nvrm610.conf` 只接受 `NVMTL_*`/`NVK_*`/`NVRM_*`/`INTELXEDEC_DIRECT`/`INTELXEVENC_UPLOAD` 键，所以用 LaunchAgent。
+- [x] `NVMTL_METAL4=1`：**暂不启用**。`mtl4_e2e all` 50 PASS / 2 FAIL（跨队列 event wait 超时、counter heap resolve 返回 0）；其余 Metal 4 用例（compute/blit/render/barriers/feedback/residency/frames/indirect/bindless/depth/suspend/accel）通过。
+- [x] `NVMTL_FENCE_SPIN_US=100`：**不启用**。`mtl_lat` 无可测收益（p50 69.0 vs 68.9 µs，p90 反而 163 vs 139 µs）。
+- [x] `NVMTL_SHARED_VRAM=1`：➖ iGPU 无 BAR1/VRAM window（`debug.intelxe.vram` window 0 MB，system BOs 3834 MB），不适用。
+- [x] `NVMTL_IMPORT_UNALIGNED=1`：**不启用**（上游记录 6 次运行有 1 次 fault，风险高）。
+- [x] `NVMTL_DB_KEEP=0`、`NVMTL_DB_BUFOFF=0`：保持默认（keep 开、bufoff 关，上游实测默认最优）。
+- [x] `NVMTL_SCANOUT_READBACK=1`：保持默认 phase 4（截图回退开关，仅在出现旧帧时加）。
+- [x] `NVMTL_YUV422=0`：保持默认开（摄像头 4:2:2 格式正常，无需关闭）。
 
 ### 2.4 其它
 
@@ -84,6 +86,6 @@
 
 ## 3. 建议顺序
 
-1. 试装合并版 `IntelXeFB-0.1.8.kext`（低风险，可回滚）→ 验证 VRR stamp / pacing / 光标。
-2. 用户态 opt-in 开关 A/B（`NVMTL_METAL4`、`NVMTL_ICB_DGC`、`ANV_UFENCE`、`INTELXEDEC_DIRECT`）——只改 conf/环境变量，可逆。
-3. 内核态：把 440 0.1.7 的 MTL 支持移植进上游 0.1.8 源码（最大收益：CAT 修复 + display boost 分步提频 + wa audit）。
+1. ~~试装合并版 `IntelXeFB-0.1.8.kext`~~ ✅ 已装并验证（2026-12-28 重启后）。
+2. ~~用户态 opt-in 开关 A/B~~ ✅ 已测（见 2.3）：`INTELXEDEC_DIRECT`、`NVMTL_ICB_DGC`、`NVMTL_SPARSE_*`、`ANV_UFENCE` 已启用；`NVMTL_METAL4` 暂不启用。
+3. 内核态：把 440 0.1.7 的 MTL 支持移植进上游 0.1.8 源码（最大收益：CAT 修复 + display boost 分步提频 + wa audit）。参考 `blackrion/intelxe-mtl`（0.1.8 + MTL bring-up，M1a/M1b 已实现，M2–M4 仍是设计稿）；本机已用 MacKernelSDK + 固定固件编译出 0.1.8 MTL `IntelXe.kext`（`~/.capy/work/build-mtl`），但缺 440 的显示/媒体补丁，暂不装 EFI。
