@@ -44,3 +44,38 @@ c++ -std=c++17 -O1 -I.. -o /tmp/platform_test platform_test.cpp ../xe_platform.c
 - 内屏（IntelXeFB MTL 显示路径）、媒体 GT（HuC/GSC 认证、VCS）——对应 blackrion 的 M3/M4
 
 所以 0.1.8 内核要上本机，需要等 blackrion 完成 M2–M4，或拿到 440 的 MTL 分支源码。当前继续用 440 0.1.7 `IntelXe.kext` + 0.1.8 用户态/IntelXeFB 合并版。
+
+## 2026-12-28 stage3 实机尝试与回滚
+
+用 `xe-mtl.sh` 构建了完整 0.1.8 MTL bundle（`~/.capy/work/build-mtl/bundle`：`IntelXe.kext` 0.1.8 MTL personality `0x7d558086`、`IntelXeFB.kext` 0.1.8 UMA、`NMXAccel.kext` 0.1.8、`NMXAGDC.kext` 0.1.8、`GPUBundles/NVMTLDriver.bundle` 重编 M2 UMA 插件、nvmtl dylibs+conf+caches、`tests/mtl_smoke`+`mtl_cube_read`、`SHA256SUMS.txt`），`xe-mtl.sh check` 通过。执行 `xe-mtl.sh stage3 --efi-dir "/Volumes/NO NAME" --apply`（备份 `/Library/Application Support/intelxe-mtl-backups/20261228T071134110183Z-stage3`），重启后新栈加载：
+
+```
+io.github.yusufklncc.IntelXe (0.1.8) B87C2FCF-34D3-3744-B83B-E2D4758245E8
+io.github.yusufklncc.IntelXeFB (0.1.8) 985FDA15-3D9A-38DA-AE2D-464CB82D3E3F
+com.nullmoth.NMXAccel (0.1.8) 6A9EB5BA-BE6C-3D02-81D4-717913AA0F0A
+com.nullmoth.NMXAGDC (0.1.8) 0EF2E84B-2055-3FA9-9CD1-AC2184638A6D
+```
+
+但实机不可用：
+
+| 现象 | 证据 | 原因 |
+|---|---|---|
+| 亮度无法调 | 无 `debug.intelxefb_bl/blinfo/dmcinfo/psr/dc` sysctl；`fPanel.maximum=0` | blackrion IntelXeFB 只实现 DP AUX 0x340/0x700 背光；本机 MTL 面板用 MTL PWM（`BXT_BLC_PWM_CTL` 0xC8250），440 的 IntelXeFB 才有 `kModeMtlPwm` |
+| ~6.6 fps | 5 s 33 次 flip；`debug.nmxaccel_mark_timeouts=127`；`debug.intelxe.surfvram=0`；WindowServer 日志 `surface upload (imported pages, implicit sync)=8958` / 20480 次提交 | blackrion 内核 `if (!plat->isDgfx) gSurfVram = 0`，M1b 明确拒绝 VRAM IOSurface 创建/导入（ENODEV），每个窗口 surface 都走系统内存上传；插件 M2 UMA 路径未完成 |
+| WindowServer 被看门狗杀 | `WindowServer-2026-12-28-152511.ips`：`WATCHDOG ... WindowServer main thread unresponsive, 40 seconds since last successful checkin`（15:25） | 同上，surface 上传/合成卡死主线程 |
+| Spotlight 崩 4 次（15:34） | `SIGABRT` in `Metal MTLReportFailure → MPSLibrary::MPSKey_Compile → MPSNeuralNetwork`；`mediaanalysisd` 崩 3 次 | 新插件/内核下 MPS 管线编译失败 |
+| GPU 时钟读数异常 | `debug.intelxe.sensors` act 0 MHz / req 200 MHz；`iconservicesagent` 100% CPU、`WebKit GPU` 345% CPU | SLPC/传感器未适配（M4） |
+
+回滚：`sudo bash ~/.capy/work/blackrion/tools/mtl/xe-mtl.sh rollback --apply`（需 EFI 挂在 `/Volumes/NO NAME`；exit 0）。恢复 EFI `config.plist` + `IntelXe.kext` 0.1.7、`/Library/Extensions/{IntelXeFB,NMXAccel,NMXAGDC}.kext`、`/Library/GPUBundles/nvmtl`、`nvmtl-allow.txt`，移除 `NVMTLDriver.bundle`、`NVMTLDriver.use-library`、guard plist/script，`kmutil create -n aux` 重建 AuxKC。重启后验证：
+
+```
+io.github.yusufklncc.HybridPM (0.1.7) A734958F-8CB5-38C6-BC4C-CA4543532282
+io.github.yusufklncc.IntelXe (0.1.7) 411D4F79-F490-3B79-9752-93F39B61C862
+io.github.yusufklncc.IntelXeFB (0.1.8) F8CAE21E-C3AA-3A56-82A9-0C85B619007E
+com.nullmoth.NMXAccel (0.1.8) 975D8171-426A-3D21-BEDD-3CC9739DAE4F
+com.nullmoth.NMXAGDC (0.1.5) BF56AECE-CD20-391A-81A8-44FA86A2D6A5
+```
+
+`debug.intelxefb_blinfo`: `mode mtl-pwm, allowed 1, bound 1, gamma 1, hw 27458 (1920..192000), ui 411/1024, linear 26312/65536 ... sets 2 (skip 26), restores 0, errors 0`；`dmcinfo` psr=2 dc=2；`pacing` 120.001 Hz；cool 档生效（PL1 15000 / PL2 30000 mW、epp 200、slpc_max 1200、disp_boost 0）；`nvrm610.conf` 保持新配置；`ANV_UFENCE=1`；菜单栏 App 运行、chronod 发布 control descriptor（`kind = com.whynusn.intelxepower.cool`）。
+
+结论：blackrion 0.1.8 MTL 栈仍是 WIP（M2–M4 未完成），日常继续用 440 0.1.7 栈；bundle 保留在 `~/.capy/work/build-mtl`。下一步：把 440 的 MTL PWM 背光移植进 blackrion IntelXeFB（M3 部分）；iGPU 的 surfvram/system pool 路径（M2/M3）；MPS 管线编译失败与 SLPC 时钟（M4）。
