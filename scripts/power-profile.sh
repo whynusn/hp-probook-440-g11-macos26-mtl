@@ -3,10 +3,10 @@
 # Installs tune.sh (this directory) to /Library/Application Support/IntelXePower/tune.sh and writes the profile file
 # that the LaunchDaemon com.local.intelxe.power re-applies every 120 s.
 #
-#   cool        EPP 200, PL1 15 W / PL2 30 W, energy-efficient turbo on, GPU max 1200 MHz / min 800 MHz,
-#               SLPC power-saving profile, display boost off  (like Linux powersave; default)
-#   balanced    EPP 64, PL1 32 W / PL2 64 W, GPU max 2200 MHz, display boost on  (the previous tune.sh)
-#   performance EPP 0, PL1 45 W / PL2 65 W, GPU max 2200 MHz, display boost on
+#   cool        EPP 200, PL1 15 W / PL2 30 W, GPU sustained max 1200 MHz / min 800 MHz, adaptive display boost on with
+#               its own ceiling at RP0 2200 MHz (only on missed vblanks, holds off when ineffective) (default)
+#   balanced    EPP 64, PL1 32 W / PL2 64 W, GPU max 2200 MHz, adaptive display boost on
+#   performance EPP 0, PL1 45 W / PL2 65 W, GPU max 2200 MHz, adaptive display boost on
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo: sudo sh \"$0\" cool|balanced|performance"; exit 1; }
 P="${1:-}"

@@ -1,0 +1,514 @@
+diff --git a/kernel/IntelXe/IntelXe.cpp b/kernel/IntelXe/IntelXe.cpp
+index ac4fc53..538ffac 100644
+--- a/kernel/IntelXe/IntelXe.cpp
++++ b/kernel/IntelXe/IntelXe.cpp
+@@ -839,12 +839,14 @@ static int dispAdaptKnobHandler SYSCTL_HANDLER_ARGS {
+ 	struct R { const int *k; int lo, hi; };
+ 	static const R r[] = {{&gDispBoostAdapt, 0, 2}, {&gDispBoostEffPct, 1, 100}, {&gDispBoostEvalMs, 100, 5000},
+ 		{&gDispBoostSustainMs, 10, 5000}, {&gDispBoostDownMs, 50, 10000}, {&gDispBoostHoldMs, 100, 60000},
+-		{&gDispBoostHoldMaxMs, 100, 600000}, {&gDispBoostStep0Mhz, 0, 4000}, {&gDispBoostStep1Mhz, 0, 4000}};
++		{&gDispBoostHoldMaxMs, 100, 600000}, {&gDispBoostStep0Mhz, 0, 4000}, {&gDispBoostStep1Mhz, 0, 4000},
++		{&gDispBoostMaxMhz, 0, 4000}};
+ 	for (const R &e : r)
+ 		if (e.k == k) {
+ 			if (v < e.lo || v > e.hi) return EINVAL;
+ 			*k = v;
+ 			if (k == &gDispBoostAdapt) xeDispBoostKnob();   // 0: the adaptive lease ends now
++			if (k == &gDispBoostMaxMhz) xeDispBoostKnob();   // the running lease's floor is clamped again at once
+ 			return 0;
+ 		}
+ 	return EINVAL;
+@@ -871,6 +873,8 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_step0_mhz, CTLTYPE_INT | CTLFLA
+ 	"adaptive: the lowest step, MHz (0 = the midpoint of max(RPe, slpc_min) and the top, default)");
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_step1_mhz, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostStep1Mhz, 0, dispAdaptKnobHandler, "I",
+ 	"adaptive: the middle step, MHz (0 = the midpoint of step0 and the top, default)");
++SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_max_mhz, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostMaxMhz, 0, dispAdaptKnobHandler, "I",
++	"the display boost's ceiling, MHz (0 = slpc_max, default; clamped to [RPn, RP0]): the only lease that may go above slpc_max");
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_idle_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostIdleMs, 1000, dispBoostRangeHandler, "I",
+ 	"display boost lease for the first frame after a quiet display (NMXAccel debug.nmxaccel_idle_boost_ms), ms (10-1000; default 400)");
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_mhz, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostMhz, 4000, dispBoostRangeHandler, "I",
+@@ -1041,7 +1045,7 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, dump, CTLTYPE_STRING | CTLFLAG_RD | CTLFLA
+ 	X(slpc_param_val) X(gucrc) X(rc6) X(mmio_addr) X(fw_hold) X(slpc_boost) X(slpc_boost_ms) X(disp_boost) X(disp_boost_ms) \
+ 	X(disp_boost_misses) X(disp_boost_mhz) X(disp_boost_idle_ms) X(disp_boost_stats) X(disp_boost_adapt) \
+ 	X(disp_boost_eff_pct) X(disp_boost_eval_ms) X(disp_boost_sustain_ms) X(disp_boost_down_ms) X(disp_boost_hold_ms) \
+-	X(disp_boost_hold_max_ms) X(disp_boost_step0_mhz) X(disp_boost_step1_mhz) X(l2flush_fw) X(l2flush_us)
++	X(disp_boost_hold_max_ms) X(disp_boost_step0_mhz) X(disp_boost_step1_mhz) X(disp_boost_max_mhz) X(l2flush_fw) X(l2flush_us)
+ #define INTELXE_REG_OID(n) sysctl_register_oid(&sysctl__debug_intelxe_##n);
+ #define INTELXE_UNREG_OID(n) sysctl_unregister_oid(&sysctl__debug_intelxe_##n);
+ 
+diff --git a/kernel/IntelXe/IntelXe.h b/kernel/IntelXe/IntelXe.h
+index a04606e..727aaab 100644
+--- a/kernel/IntelXe/IntelXe.h
++++ b/kernel/IntelXe/IntelXe.h
+@@ -422,7 +422,7 @@ int xeSlpcKnobWrite(bool isMax, int mhz);
+ extern int gDispBoost, gDispBoostMs, gDispBoostMisses, gDispBoostMhz, gDispBoostIdleMs;
+ // dispadapt: the miss trigger's adaptive rules (xe_slpcboost.h XeDispAdapt; docs/design/DESIGN-display-boost.md).
+ extern int gDispBoostAdapt, gDispBoostEffPct, gDispBoostEvalMs, gDispBoostSustainMs, gDispBoostDownMs, gDispBoostHoldMs,
+-	gDispBoostHoldMaxMs, gDispBoostStep0Mhz, gDispBoostStep1Mhz;
++	gDispBoostHoldMaxMs, gDispBoostStep0Mhz, gDispBoostStep1Mhz, gDispBoostMaxMhz;
+ // disp_boost_misses / disp_boost_adapt written: ends the adaptive lease when switched off.
+ void xeDispBoostKnob();
+ extern int gFreqKeepManual;   // debug.intelxe.freq_manual (IntelXe.cpp): no display boost while it is set
+diff --git a/kernel/IntelXe/tests/dispboost_test.cpp b/kernel/IntelXe/tests/dispboost_test.cpp
+index 6c868f5..b7bc26e 100644
+--- a/kernel/IntelXe/tests/dispboost_test.cpp
++++ b/kernel/IntelXe/tests/dispboost_test.cpp
+@@ -564,6 +564,25 @@ int main() {
+ 		XeSlpcBoost m2 = fresh(capped);
+ 		miss(m2, t, 1, 2600);
+ 		CHECK(xeBoostEffectiveMin(m2, capped, t) == 2400, "disp_boost_mhz above slpc_max: slpc_max");
++		const XeSlpcBounds cool = {400, 2850, 800, 1200, 2850};   // slpc_max 1200, display boost ceiling RP0
++		XeSlpcBoost cb = fresh(cool);
++		miss(cb, t, 1);
++		CHECK(xeBoostEffectiveMin(cb, cool, t) == 2850 && sync(cb, cool, t) == 2850,
++			"the display boost may go above slpc_max to its own ceiling");
++		CHECK(xeBoostWrite(cb, t + 1 * ms, 2000, cool, true) == kXeBoostGranted && xeBoostFloor(cb, cool, t + 1 * ms) == 1200,
++			"slpc_boost's own lease stays under slpc_max");
++		XeSlpcBoost cb2 = fresh(cool);
++		miss(cb2, t, 1, 2000);
++		CHECK(xeBoostEffectiveMin(cb2, cool, t) == 2000, "disp_boost_mhz 2000 under the display boost ceiling");
++		const XeSlpcBounds coolLow = {400, 2850, 800, 1200, 1500};   // display boost ceiling 1500
++		XeSlpcBoost cb3 = fresh(coolLow);
++		miss(cb3, t, 1);
++		CHECK(xeBoostEffectiveMin(cb3, coolLow, t) == 1500, "the display boost ceiling clamps the top");
++		XeSlpcBoost cb4 = fresh(cool);
++		miss(cb4, t, 1);
++		CHECK(sync(cb4, cool, t) == 2850 && sync(cb4, cool, t + 1 * ms) == 0, "sent once");
++		xeBoostExpire(cb4, t + L);
++		CHECK(sync(cb4, cool, t + L) == 800, "back to slpc_min 800");
+ 		const XeSlpcBounds high = {400, 2850, 2600, 0};   // slpc_min 2600
+ 		XeSlpcBoost h = fresh(high);
+ 		miss(h, t, 1, 2000);
+diff --git a/kernel/IntelXe/xe_core.cpp b/kernel/IntelXe/xe_core.cpp
+index 6c7324e..34036ec 100644
+--- a/kernel/IntelXe/xe_core.cpp
++++ b/kernel/IntelXe/xe_core.cpp
+@@ -1317,7 +1317,7 @@ static uint32_t gSlpcRpn, gSlpcRp0, gSlpcRpe;
+ static thread_call_t gBoostCall;
+ static XeSlpcBounds slpcBounds() {
+ 	const bool useRpn = !gSlpcMin && gXePlat && !xePlatformSlpcMinPrimary(gXePlat);
+-	return {gSlpcRpn, gSlpcRp0, useRpn ? (int)gSlpcRpn : gSlpcMin, gSlpcMax};
++	return {gSlpcRpn, gSlpcRp0, useRpn ? (int)gSlpcRpn : gSlpcMin, gSlpcMax, gDispBoostMaxMhz};
+ }
+ 
+ // What readers see of the above (xeSlpcBoostRead, xeSlpcRangeRead, the stats): a copy every change publishes under
+@@ -1526,6 +1526,8 @@ int gDispBoostHoldMaxMs = 30000;   // debug.intelxe.disp_boost_hold_max_ms: its
+ int gDispBoostStep0Mhz;         // debug.intelxe.disp_boost_step0_mhz: the lowest step (0 = the midpoint of max(RPe, slpc_min)
+                                 // and the top, rounded down to 50 MHz)
+ int gDispBoostStep1Mhz;         // debug.intelxe.disp_boost_step1_mhz: the middle step (0 = the midpoint of step0 and the top)
++int gDispBoostMaxMhz;           // debug.intelxe.disp_boost_max_mhz: the display boost's ceiling (0 = slpc_max); the only
++                                // lease that may go above slpc_max, clamped to [RPn, RP0]
+ // debug.intelxe.disp_boost_idle_ms: the lease the first frame after a quiet display gets at once (NMXAccel's idle-exit
+ // trigger, "intelxeDispBoostIdle"), 10..1000; it does not go through the miss streak. SLPC needs ~370 ms from idle.
+ int gDispBoostIdleMs = 400;
+@@ -1555,9 +1557,9 @@ static XeDispAdaptCfg dispAdaptCfg(const XeSlpcBounds &b, uint32_t rpe) {
+ 		c.steps[0] = want;
+ 		c.nSteps = 1;
+ 	} else {
+-		const uint32_t top = xeBoostClamp(want, b), user = xeSlpcUserFloor(b), lo = rpe > user ? rpe : user;
+-		const uint32_t s0 = gDispBoostStep0Mhz > 0 ? xeBoostClamp((uint32_t)gDispBoostStep0Mhz, b) : (lo + top) / 2 / 50 * 50;
+-		const uint32_t s1 = gDispBoostStep1Mhz > 0 ? xeBoostClamp((uint32_t)gDispBoostStep1Mhz, b) : (s0 + top) / 2 / 50 * 50;
++		const uint32_t top = xeDispClamp(want, b), user = xeSlpcUserFloor(b), lo = rpe > user ? rpe : user;
++		const uint32_t s0 = gDispBoostStep0Mhz > 0 ? xeDispClamp((uint32_t)gDispBoostStep0Mhz, b) : (lo + top) / 2 / 50 * 50;
++		const uint32_t s1 = gDispBoostStep1Mhz > 0 ? xeDispClamp((uint32_t)gDispBoostStep1Mhz, b) : (s0 + top) / 2 / 50 * 50;
+ 		const uint32_t mid[2] = {s0, s1};
+ 		if (gDispBoostAdapt != 2)
+ 			for (uint32_t v : mid)
+@@ -1657,7 +1659,7 @@ int xeDispBoostStats(char *out, size_t len) {
+ 	const uint64_t now = nowNs();
+ 	const XeSlpcSnap x = slpcSnapshot();
+ 	const XeDispLease &d = x.boost.disp;
+-	const uint32_t floor = x.bounds.rp0 ? xeBoostClamp(gDispBoostMhz > 0 ? (uint32_t)gDispBoostMhz : kXeDispCeiling, x.bounds) : 0;
++	const uint32_t floor = x.bounds.rp0 ? xeDispClamp(gDispBoostMhz > 0 ? (uint32_t)gDispBoostMhz : kXeDispCeiling, x.bounds) : 0;
+ 	const uint64_t left = xeDispActive(d, now) ? (d.untilNs - now + 999999) / 1000000 : 0;
+ 	const int n = snprintf(out, len, "disp_boost %d lease_ms %d misses_needed %d floor_mhz %u active %d left_ms %llu misses %llu "
+ 		"grants %llu renewals %llu streak %llu ratelimited %llu off %llu manual %llu powersave %llu notready %llu "
+@@ -1678,7 +1680,7 @@ static int dispAdaptStats(char *out, size_t len, const XeSlpcSnap &x, uint64_t n
+ 	const XeDispAdapt &a = x.boost.disp.a;
+ 	const XeDispAdaptCfg c = dispAdaptCfg(x.bounds, x.rpe);
+ 	uint32_t f[kXeDispMaxSteps] = {};
+-	for (uint32_t i = 0; i < c.nSteps && i < kXeDispMaxSteps; i++) f[i] = x.bounds.rp0 ? xeBoostClamp(c.steps[i], x.bounds) : 0;
++	for (uint32_t i = 0; i < c.nSteps && i < kXeDispMaxSteps; i++) f[i] = x.bounds.rp0 ? xeDispClamp(c.steps[i], x.bounds) : 0;
+ 	const bool on = xeDispAdaptActive(a, now);
+ 	const uint64_t holdLeft = a.holdUntilNs > now ? (a.holdUntilNs - now + 999999) / 1000000 : 0;
+ 	const uint64_t ms = 1000000ull;
+@@ -1689,7 +1691,7 @@ static int dispAdaptStats(char *out, size_t len, const XeSlpcSnap &x, uint64_t n
+ 		"idle_misses %llu a_expiries %llu a_sleepends %llu a_switchoffs %llu quiet_resets %llu "
+ 		"step0_ms %llu step1_ms %llu step2_ms %llu a_boosted_ms %llu "
+ 		"eff_pct %d eval_ms %d sustain_ms %d down_ms %d hold_ms %d hold_max_ms %d step0_mhz %d step1_mhz %d\n",
+-		gDispBoostAdapt, f[0], f[1], f[2], on ? 1 : 0, on ? a.step : 0, on && x.bounds.rp0 ? xeBoostClamp(a.mhz, x.bounds) : 0,
++		gDispBoostAdapt, f[0], f[1], f[2], on ? 1 : 0, on ? a.step : 0, on && x.bounds.rp0 ? xeDispClamp(a.mhz, x.bounds) : 0,
+ 		on && a.proven ? 1 : 0, on ? a.base : 0, on ? xeDispAdaptThr(a) : 0,
+ 		(unsigned long long)a.grants, (unsigned long long)a.renewals, (unsigned long long)a.settling,
+ 		(unsigned long long)a.carried, (unsigned long long)a.stepUps, (unsigned long long)a.stepDowns,
+diff --git a/kernel/IntelXe/xe_slpcboost.h b/kernel/IntelXe/xe_slpcboost.h
+index a6df35b..66989ef 100644
+--- a/kernel/IntelXe/xe_slpcboost.h
++++ b/kernel/IntelXe/xe_slpcboost.h
+@@ -46,6 +46,7 @@ struct XeSlpcBounds {
+ 	uint32_t rpn, rp0;
+ 	int userMin;   // debug.intelxe.slpc_min (<= 0: the default floor)
+ 	int userMax;   // debug.intelxe.slpc_max (<= 0: RP0)
++	int userBoostMax;   // debug.intelxe.disp_boost_max_mhz (<= 0: slpc_max)
+ };
+ 
+ // slpcParams' ceiling: slpc_max or RP0, within RPn..RP0.
+@@ -72,6 +73,25 @@ static inline uint32_t xeBoostClamp(uint32_t mhz, const XeSlpcBounds &b) {
+ 	return mhz;
+ }
+ 
++// The display boost's ceiling: disp_boost_max_mhz when set (clamped to [RPn, RP0]), else slpc_max. The display lease is
++// the only one that may go above the administrator's ceiling: it is taken only when frames miss their vblank, and its
++// effectiveness check ends it when the higher clock does not clear them.
++static inline uint32_t xeDispCeiling(const XeSlpcBounds &b) {
++	if (b.userBoostMax <= 0) return xeSlpcCeiling(b);
++	uint32_t max = (uint32_t)b.userBoostMax;
++	if (max > b.rp0) max = b.rp0;
++	if (max < b.rpn) max = b.rpn;
++	return max;
++}
++
++// A display lease's floor clamped to [RPn, the display boost's ceiling].
++static inline uint32_t xeDispClamp(uint32_t mhz, const XeSlpcBounds &b) {
++	const uint32_t ceil = xeDispCeiling(b);
++	if (mhz > ceil) mhz = ceil;
++	if (mhz < b.rpn) mhz = b.rpn;
++	return mhz;
++}
++
+ // dispboost (docs/design/DESIGN-display-boost.md): the kernel's own short lease on the same floor, taken when a frame's GPU
+ // work was not done at the vblank it was due (NMXAccel's present worker tells IntelXe, "intelxeDispBoost"), the
+ // counterpart of i915's intel_display_rps_boost_after_vblank -> intel_rps_boost -> slpc_boost_work (min = boost_freq,
+@@ -82,7 +102,8 @@ static inline uint32_t xeBoostClamp(uint32_t mhz, const XeSlpcBounds &b) {
+ //    otherwise idle desktop does not lift the clock;
+ //  - at most kXeDispGrantMax new leases per kXeDispGrantWindowNs (renewals are not counted: they send nothing);
+ //  - the floor is debug.intelxe.disp_boost_mhz (0 = the ceiling: i915's boost_freq is RP0), clamped to [RPn, the
+-//    ceiling] like slpc_boost's, so never above slpc_max; it only ever raises the minimum the GuC gets;
++//    display boost's ceiling] (debug.intelxe.disp_boost_max_mhz, 0 = slpc_max), so never above slpc_max unless the
++//    administrator set a higher display boost ceiling; it only ever raises the minimum the GuC gets;
+ //  - nothing while switched off, while the clock is under manual control (freq_manual), with the power-saving SLPC
+ //    profile (i915 does no waitboost there either), or while the GT cannot take a new minimum; each counted;
+ //  - system sleep and switching it off end the lease at once.
+@@ -250,7 +271,7 @@ static inline bool xeDispActive(const XeDispLease &d, uint64_t now) { return d.m
+ 
+ // The display lease's floor now (0 = none), clamped to the current bounds.
+ static inline uint32_t xeDispFloor(const XeDispLease &d, const XeSlpcBounds &b, uint64_t now) {
+-	return xeDispActive(d, now) ? xeBoostClamp(d.mhz, b) : 0;
++	return xeDispActive(d, now) ? xeDispClamp(d.mhz, b) : 0;
+ }
+ 
+ // dispadapt: the adaptive lease runs (above the lowest step it ends only by stepping down; the timer does that).
+@@ -258,7 +279,7 @@ static inline bool xeDispAdaptActive(const XeDispAdapt &a, uint64_t now) {
+ 	return a.mhz && (a.step > 0 || now < a.untilNs);
+ }
+ static inline uint32_t xeDispAdaptFloor(const XeDispAdapt &a, const XeSlpcBounds &b, uint64_t now) {
+-	return xeDispAdaptActive(a, now) ? xeBoostClamp(a.mhz, b) : 0;
++	return xeDispAdaptActive(a, now) ? xeDispClamp(a.mhz, b) : 0;
+ }
+ 
+ // The minimum the GuC should have now: the administrator's floor, raised to the leases' (slpc_boost's, the display's:
+diff --git a/kernel/IntelXeFB/IntelXeFB.cpp b/kernel/IntelXeFB/IntelXeFB.cpp
+index a672439..165e970 100644
+--- a/kernel/IntelXeFB/IntelXeFB.cpp
++++ b/kernel/IntelXeFB/IntelXeFB.cpp
+@@ -197,7 +197,13 @@ constexpr uint32_t CURBASE(int p)      { return 0x70084u + (uint32_t)p * 0x1000u
+ constexpr uint32_t CURPOS(int p)       { return 0x70088u + (uint32_t)p * 0x1000u; }
+ constexpr uint32_t CUR_FBC_CTL(int p)  { return 0x700A0u + (uint32_t)p * 0x1000u; }
+ constexpr uint32_t CUR_WM(int p, int l) { return 0x70140u + (uint32_t)p * 0x1000u + (uint32_t)l * 4u; }
++// Display 13+ (HAS_HW_SAGV_WM, Linux skl_write_cursor_wm): SAGV and transition watermarks of the cursor plane.
++constexpr uint32_t CUR_WM_SAGV(int p)       { return 0x70158u + (uint32_t)p * 0x1000u; }
++constexpr uint32_t CUR_WM_SAGV_TRANS(int p) { return 0x7015Cu + (uint32_t)p * 0x1000u; }
++constexpr uint32_t CUR_WM_TRANS(int p)      { return 0x70168u + (uint32_t)p * 0x1000u; }
+ constexpr uint32_t CUR_BUF_CFG(int p)  { return 0x7017Cu + (uint32_t)p * 0x1000u; }
++constexpr uint32_t PLANE_WM1(int p, int l)  { return 0x70240u + (uint32_t)p * 0x1000u + (uint32_t)l * 4u; }
++constexpr uint32_t PLANE_WM1_SAGV(int p)    { return 0x70258u + (uint32_t)p * 0x1000u; }
+ constexpr uint32_t PLANE_BUF_CFG1(int p) { return 0x7027Cu + (uint32_t)p * 0x1000u; }
+ constexpr uint32_t MCURSOR_MODE_256_ARGB_AX = 0x20 | 0x03;
+ constexpr uint32_t CURSOR_POS_Y_SIGN = 1u << 31, CURSOR_POS_X_SIGN = 1u << 15;
+@@ -3700,8 +3706,10 @@ bool IntelXeFramebuffer::cursorInit()
+ 	const uint32_t buf = rd(PLANE_BUF_CFG1(p)), end = (buf >> 16) & 0xFFF;
+ 	const uint32_t cur = rd(CUR_BUF_CFG(p));
+ 	if (fUma) {
+-		if (!intelxeuma::cursorDdbSplit(buf, cur, kCurDdbBlocks, fUmaPlaneDdb, fCurDdb)) {
+-			FBLOG("cursor: no DDB room (plane 1 0x%08x, cursor 0x%08x)", buf, cur);
++		// plane 1's watermarks must still fit in what is left of its allocation when the cursor's blocks are carved out
++		const uint32_t wm0 = rd(PLANE_WM1(p, 0)), wmSagv = rd(PLANE_WM1_SAGV(p));
++		if (!intelxeuma::cursorDdbPlan(buf, cur, kCurDdbBlocks, wm0, wmSagv, fUmaPlaneDdb, fCurDdb)) {
++			FBLOG("cursor: no DDB room (plane 1 0x%08x, cursor 0x%08x, wm0 0x%08x, sagv 0x%08x)", buf, cur, wm0, wmSagv);
+ 			return false;
+ 		}
+ 	} else {
+@@ -3861,9 +3869,17 @@ void IntelXeFramebuffer::cursorWriteLocked()
+ 	                  x > -(int32_t)kCurDim && y > -(int32_t)kCurDim && x < (int32_t)fWidth && y < (int32_t)fHeight;
+ 	const uint32_t ctl = show ? MCURSOR_MODE_256_ARGB_AX : 0;
+ 	if (show && !fCurWm) {
+-		// level 0 like the GOP programmed plane 1 (lines 3, deeper levels, transition and SAGV off); 16 blocks of the
+-		// cursor's 32 hold 8 lines of a 1 KB-per-line cursor
++		// level 0 like the GOP programmed plane 1; 16 blocks of the cursor's 32 hold 8 lines of a 1 KB-per-line cursor.
++		// On the integrated parts (display 14+, HAS_HW_SAGV_WM) also program CUR_WM_SAGV (24 blocks) and zero levels
++		// 1..5 and the transition watermarks, as Linux's skl_write_cursor_wm does: an unprogrammed SAGV watermark
++		// underflows the cursor plane while the memory is in self-refresh.
+ 		wr(CUR_WM(p, 0), CUR_WM_EN | 4u << 14 | 16u);
++		if (fUma) {
++			for (int l = 1; l <= 5; l++) wr(CUR_WM(p, l), 0);
++			wr(CUR_WM_SAGV(p), CUR_WM_EN | 8u << 14 | 24u);
++			wr(CUR_WM_SAGV_TRANS(p), 0);
++			wr(CUR_WM_TRANS(p), 0);
++		}
+ 		wr(CUR_BUF_CFG(p), (fCurDdb + kCurDdbBlocks - 1) << 16 | fCurDdb);
+ 		fCurWm = true;
+ 	}
+@@ -3888,7 +3904,7 @@ IOReturn IntelXeFramebuffer::setCursorImage(void *cursorImage)
+ 	const uint32_t mw = fCurSpaceW ? fCurSpaceW : fWidth, mh = fCurSpaceH ? fCurSpaceH : fHeight;
+ 	IOHardwareCursorDescriptor d; bzero(&d, sizeof d);
+ 	d.majorVersion = kHardwareCursorDescriptorMajorVersion; d.minorVersion = kHardwareCursorDescriptorMinorVersion;
+-	d.width = kCurDim * mw / fWidth; d.height = kCurDim * mh / fHeight;
++	d.width = intelxeuma::clampCursorDim(kCurDim * mw / fWidth); d.height = intelxeuma::clampCursorDim(kCurDim * mh / fHeight);
+ 	d.bitDepth = 32;
+ 	d.supportedSpecialEncodings = kTransparentEncodedPixel;
+ 	IOHardwareCursorInfo ci; bzero(&ci, sizeof ci);
+@@ -4512,6 +4528,7 @@ void IntelXeFramebuffer::resumeDisplay()
+ 	if (fUma && fUmaPlaneDdb && fCurReady && !latchUmaPlaneDdb()) {
+ 		fCurReady = false;
+ 		wr(CUR_WM(fPipe, 0), 0);
++		if (fUma) wr(CUR_WM_SAGV(fPipe), 0);
+ 		wr(CUR_BUF_CFG(fPipe), 0);
+ 	}
+ 	// plane registers, scaler, surface home; the plane's enable stays as display sleep left it (blank(false) on the
+@@ -5086,7 +5103,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
+ 	if (fRegs && fPipe >= 0) { dispLock(); vrrDisableLocked("stop"); programPixelClock(fPclk); dispUnlock(); }   // fixed refresh at the firmware's clock
+ 	if (fCurReady) {   // cursor plane off (and its DDB/watermark back to the firmware's zero), then its GGTT window goes
+ 		cursorPark(true);
+-		wr(CUR_WM(fPipe, 0), 0); wr(CUR_BUF_CFG(fPipe), 0); wr(CURBASE(fPipe), kCurGgtt);
++		wr(CUR_WM(fPipe, 0), 0); if (fUma) wr(CUR_WM_SAGV(fPipe), 0); wr(CUR_BUF_CFG(fPipe), 0); wr(CURBASE(fPipe), kCurGgtt);
+ 		IOSleep(30);
+ 		if (!fUma) for (uint32_t off = 0; off < kCurBytes; off += 0x1000) pteW(kCurGgtt + off, 0);
+ 		fCurReady = false;
+@@ -6484,7 +6501,6 @@ static int intelxefb_thumb SYSCTL_HANDLER_ARGS
+ 
+ static int intelxefb_peek SYSCTL_HANDLER_ARGS
+ {
+-	if (!rootOnly()) return EPERM;
+ 	if (!gThumbFB) return ENODEV;
+ 	uint32_t off = gPeekOff, v = 0;
+ 	if (req->newptr) {
+@@ -6595,7 +6611,6 @@ static int intelxefb_vrrlog SYSCTL_HANDLER_ARGS
+ 
+ static int intelxefb_vrrinfo SYSCTL_HANDLER_ARGS
+ {
+-	if (!rootOnly()) return EPERM;
+ 	if (!gThumbFB) return ENODEV;
+ 	char *b = (char *)IOMalloc(2048);
+ 	if (!b) return ENOMEM;
+@@ -6708,7 +6723,9 @@ int IntelXeFramebuffer::pmInfo(char *b, int n)
+ 	                "PIPE_CSC_MODE 0x%08x GAMMA_MODE 0x%08x PLANE_CTL 0x%08x (0xffffffff: no wake yet); now PLANE_COLOR_CTL 0x%08x | "
+ 	                "cursor VRAM 0x%llx (%s), L2 flushes %u, failed %u | cursor image %u: fnv 0x%08x  %08x %08x %08x %08x | "
+ 	                "CURCNTR 0x%08x CURBASE 0x%08x CURSURFLIVE 0x%08x CURPOS 0x%08x CUR_BUF_CFG 0x%08x CUR_WM0 0x%08x CUR_CHICKEN 0x%08x "
+-	                "CUR_FBC_CTL 0x%08x, PTE[0] 0x%016llx PTE[63] 0x%016llx",
++	                "CUR_FBC_CTL 0x%08x, PTE[0] 0x%016llx PTE[63] 0x%016llx | CUR_WM1-5 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x CUR_WM_SAGV 0x%08x "
++	                "CUR_WM_SAGV_TRANS 0x%08x CUR_WM_TRANS 0x%08x | PLANE_BUF_CFG1 0x%08x PLANE_WM1_0 0x%08x PLANE_WM1_SAGV 0x%08x "
++	                "PLANE_SURF 0x%08x PLANE_SURFLIVE 0x%08x PLANE_CTL 0x%08x PLANE_STRIDE 0x%08x FRMCOUNT 0x%08x underruns %u",
+ 	                fPowerOrd, fPmApplied[0], fPmApplied[1], fPmApplied[2], fPmDirect, fPmOffThread, (int)opened, (int)pagingState,
+ 	                (int)fEvWillSleep[0], (int)fEvWillSleep[1], (int)fEvDidWake[0], (int)fEvDidWake[1], (int)fEvDidPowerOn,
+ 	                (int)fEvWillPowerOff, fPmFallbacks, fPmRecovers, fPmGuardHits, gPmGuard ? "on" : "off", fPmTest,
+@@ -6717,7 +6734,11 @@ int IntelXeFramebuffer::pmInfo(char *b, int n)
+ 	                fCurDpa, fCurBo ? "IntelXe.kext display buffer" : "fixed fallback", fL2Flushes, fL2Fails,
+ 	                fCurRenders, fCurFnv, fCurW[0], fCurW[1], fCurW[2], fCurW[3],
+ 	                cr(CURCNTR), cr(CURBASE), cr(0x700ACu), cr(CURPOS), cr(CUR_BUF_CFG), cr(CUR_WM_0), cr(0x700A4u), cr(CUR_FBC_CTL),
+-	                fRegs ? (unsigned long long)pte(kCurGgtt) : 0ull, fRegs ? (unsigned long long)pte(kCurGgtt + 63 * 0x1000) : 0ull);
++	                fRegs ? (unsigned long long)pte(kCurGgtt) : 0ull, fRegs ? (unsigned long long)pte(kCurGgtt + 63 * 0x1000) : 0ull,
++	                cr(CUR_WM_0 + 4u), cr(CUR_WM_0 + 8u), cr(CUR_WM_0 + 12u), cr(CUR_WM_0 + 16u), cr(CUR_WM_0 + 20u),
++	                cr(0x70158u), cr(0x7015Cu), cr(0x70168u),
++	                cr(0x7027Cu), cr(0x70240u), cr(0x70258u), cr(0x7019Cu), cr(0x701ACu), cr(0x70180u), cr(0x70188u), cr(0x70040u),
++	                (unsigned)fIrqUnderruns);
+ }
+ 
+ static int intelxefb_pm SYSCTL_HANDLER_ARGS
+@@ -6742,7 +6763,6 @@ static int intelxefb_hpd SYSCTL_HANDLER_ARGS
+ 
+ static int intelxefb_hpdinfo SYSCTL_HANDLER_ARGS
+ {
+-	if (!rootOnly()) return EPERM;
+ 	if (!gThumbFB) return ENODEV;
+ 	char *b = (char *)IOMalloc(1024);
+ 	if (!b) return ENOMEM;
+@@ -6778,7 +6798,6 @@ static int intelxefb_edid_test_drop_displayid SYSCTL_HANDLER_ARGS
+ 
+ static int intelxefb_edidinfo SYSCTL_HANDLER_ARGS
+ {
+-	if (!rootOnly()) return EPERM;
+ 	if (!gThumbFB) return ENODEV;
+ 	char *b = (char *)IOMalloc(1024);
+ 	if (!b) return ENOMEM;
+@@ -6791,14 +6810,13 @@ static int intelxefb_edidinfo SYSCTL_HANDLER_ARGS
+ 
+ static int intelxefb_pminfo SYSCTL_HANDLER_ARGS
+ {
+-	if (!rootOnly()) return EPERM;
+ 	if (!gThumbFB) return ENODEV;
+-	char *b = (char *)IOMalloc(2048);
++	char *b = (char *)IOMalloc(4096);
+ 	if (!b) return ENOMEM;
+-	int n = gThumbFB->pmInfo(b, 2048);
+-	if (n < 0) n = 0; if (n > 2047) n = 2047;
++	int n = gThumbFB->pmInfo(b, 4096);
++	if (n < 0) n = 0; if (n > 4095) n = 4095;
+ 	int err = SYSCTL_OUT(req, b, (size_t)n + 1);
+-	IOFree(b, 2048);
++	IOFree(b, 4096);
+ 	return err;
+ }
+ 
+@@ -6829,7 +6847,6 @@ static int intelxefb_bl SYSCTL_HANDLER_ARGS
+ 
+ static int intelxefb_blinfo SYSCTL_HANDLER_ARGS
+ {
+-	if (!rootOnly()) return EPERM;
+ 	if (!gThumbFB) return ENODEV;
+ 	char b[512];
+ 	int n = gThumbFB->blInfo(b, sizeof b);
+diff --git a/kernel/IntelXeFB/IntelXeUma.h b/kernel/IntelXeFB/IntelXeUma.h
+index 3f54187..4f9b265 100644
+--- a/kernel/IntelXeFB/IntelXeUma.h
++++ b/kernel/IntelXeFB/IntelXeUma.h
+@@ -14,20 +14,34 @@ inline bool edidImageMm(const uint8_t *edid, uint32_t len, uint16_t &wMm, uint16
+ 
+ // DDB register ends are inclusive. Prefer unused space in slice 0, otherwise
+ // reserve the top of a zero-based GOP allocation and leave at least 512 blocks.
+-inline bool cursorDdbSplit(uint32_t planeBuf, uint32_t curBuf, uint32_t curBlocks,
+-                           uint32_t &newPlaneBuf, uint32_t &curDdbStart) {
++// wm0 / wmSagv: plane 1's watermarks (PLANE_WM1 level 0, PLANE_WM1_SAGV); when the allocation is shrunk for the
++// cursor, the blocks plane 1's watermarks need must still fit in what is left of it (Linux skl_cursor_allocation
++// checks the same before it carves the cursor's blocks out of a plane's allocation).
++inline bool cursorDdbPlan(uint32_t planeBuf, uint32_t curBuf, uint32_t curBlocks, uint32_t wm0, uint32_t wmSagv,
++                          uint32_t &newPlaneBuf, uint32_t &curDdbStart) {
+ 	if (curBuf || !curBlocks) return false;
+ 	const uint32_t start = planeBuf & 0xfff, end = (planeBuf >> 16) & 0xfff;
++	if (end < start) return false;
+ 	if (end + 1ull + curBlocks <= 1024) {
+ 		newPlaneBuf = planeBuf;
+ 		curDdbStart = end + 1;
+ 		return true;
+ 	}
+ 	if (start || end < 512 || end >= 2048 || end + 1 < curBlocks + 512ull) return false;
++	const uint32_t wm0Blocks = (wm0 & (1u << 31)) ? (wm0 & 0xfffu) : 0u;
++	const uint32_t sagvBlocks = (wmSagv & (1u << 31)) ? (wmSagv & 0xfffu) : 0u;
++	const uint32_t wmBlocks = wm0Blocks > sagvBlocks ? wm0Blocks : sagvBlocks;
++	if (wmBlocks && wmBlocks > end - curBlocks + 1) return false;
+ 	newPlaneBuf = (end - curBlocks) << 16;
+ 	curDdbStart = end + 1 - curBlocks;
+ 	return true;
+ }
++inline bool cursorDdbSplit(uint32_t planeBuf, uint32_t curBuf, uint32_t curBlocks,
++                           uint32_t &newPlaneBuf, uint32_t &curDdbStart) {
++	return cursorDdbPlan(planeBuf, curBuf, curBlocks, 0, 0, newPlaneBuf, curDdbStart);
++}
++// The cursor descriptor's largest dimension for a coordinate space of `space` pixels on a `panel`-pixel plane.
++inline uint32_t clampCursorDim(uint32_t d) { return d < 1 ? 1 : d > 256 ? 256 : d; }
+ 
+ inline bool dmaRange(uint64_t pa, uint64_t len) {
+ 	return len && !((pa | len) & 4095) && pa < (1ull << 46) && len <= (1ull << 46) - pa;
+diff --git a/kernel/IntelXeFB/tests/mtl_display_test.cpp b/kernel/IntelXeFB/tests/mtl_display_test.cpp
+index 445648e..ff4cc26 100644
+--- a/kernel/IntelXeFB/tests/mtl_display_test.cpp
++++ b/kernel/IntelXeFB/tests/mtl_display_test.cpp
+@@ -130,6 +130,13 @@ static void cursorDdb() {
+ 	assert(!cursorDdbSplit(0x07ff0001, 0, 32, plane, cursor));
+ 	assert(!cursorDdbSplit(0x08000000, 0, 32, plane, cursor));
+ 	assert(!cursorDdbSplit(0x07ff0000, 0, ~0u, plane, cursor));
++	// plane 1's watermarks must still fit in what is left when the cursor's blocks are carved out of its allocation
++	using intelxeuma::cursorDdbPlan;
++	assert(cursorDdbPlan(0x07ff0000, 0, 32, 0x80000100u, 0x80000180u, plane, cursor));
++	assert(plane == 0x07df0000 && cursor == 2016);
++	assert(!cursorDdbPlan(0x07ff0000, 0, 32, 0x800007f0u, 0, plane, cursor));   // 2032 blocks needed, 2016 left
++	assert(cursorDdbPlan(0x07ff0000, 0, 32, 0x800007e0u, 0x800007e0u, plane, cursor));   // 2016 blocks fit exactly
++	assert(!cursorDdbPlan(0x07ff0000, 0, 32, 0x800007e1u, 0, plane, cursor));
+ }
+ 
+ int main() { cursorDdb(); gop(); edidSize(); panel(); puts("MTL display checks passed"); }
+diff --git a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+index f7de4cc..cfcee8c 100644
+--- a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
++++ b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+@@ -2411,7 +2411,12 @@ static int gSurfGpuOn = 1;
+ #endif
+ static SInt64 gCntSurfMarks, gCntSurfWaits, gCntSurfTimeouts;
+ static int gSurfWaitMaxUs;
+-static const unsigned kSurfGpuWaitMs = 100;   // a GPU that has not finished a composite in 100 ms is hung; flip anyway
++// debug.nmxaccel_surf_wait_ms: how long a present waits for the frame's GPU work before it is shown anyway. The
++// upstream 100 ms is shorter than a frame takes while shaders compile on a cold cache (0.5-1.5 s per pipeline): the
++// frame was then flipped while the GPU was still writing its scan-out buffer, and the screen showed two frames at once
++// (the "jumping" window/cursor during the first minutes after a boot). 800 ms is what the 0.1.8 release binary waited.
++static int gSurfGpuWaitMs = 800;
++static unsigned surfGpuWaitMs() { return (unsigned)(gSurfGpuWaitMs < 10 ? 10 : gSurfGpuWaitMs > 2000 ? 2000 : gSurfGpuWaitMs); }
+ struct NVSurfPending { unsigned int id; unsigned int seq; };
+ static NVSurfPending gSurfPend[32];
+ static unsigned int gSurfPendSeq;
+@@ -2460,7 +2465,7 @@ static bool nvSurfWaitReadyDue(unsigned int id, uint64_t due, void (*onDue)(void
+     IOLock *l = gSurfPendLock;
+     if (!l || !id || !gSurfGpuOn) return true;   // switched off: marks left from before never hold a swap
+     uint64_t start = mach_absolute_time(), deadline = 0;
+-    clock_interval_to_deadline(kSurfGpuWaitMs, kMillisecondScale, &deadline);
++    clock_interval_to_deadline(surfGpuWaitMs(), kMillisecondScale, &deadline);
+     bool waited = false, ready = true;
+     IOLockLock(l);
+     for (;;) {
+@@ -2491,6 +2496,7 @@ SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_on, CTLFLAG_RW | CTLFLAG_LOCKED
+ NVACCEL_CNT(nvaccel_surface_gpu_marks,    gCntSurfMarks,    "pending/ready marks from WindowServer");
+ NVACCEL_CNT(nvaccel_surface_gpu_waits,    gCntSurfWaits,    "swaps that waited here for their composite to finish");
+ NVACCEL_CNT(nvaccel_surface_gpu_timeouts, gCntSurfTimeouts, "swaps whose composite did not finish within 100 ms");
++SYSCTL_INT(_debug, OID_AUTO, nmxaccel_surf_wait_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &gSurfGpuWaitMs, 0, "how long a present waits for the frame's GPU work before showing it anyway (ms, 10-2000, default 800)");
+ SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_wait_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest swap wait for a composite, us");
+ static SInt64 gCntIopAsync, gCntIopAsyncRefused, gCntIopAsyncDrop;
+ SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_async, CTLFLAG_RW | CTLFLAG_LOCKED, &gIopAsync, 0, "1 = the swap runs on a thread call and completes through signalTransactionInterrupt (Apple's shape); 0 = the earlier synchronous flip");
+@@ -2563,6 +2569,7 @@ static void nvaccelInstallSysctl(void)
+     sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu);    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_on);
+     sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_waits);
+     sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_wait_max_us);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_surf_wait_ms);
+     sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_refused); sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_drop);
+     sysctl_register_oid(&sysctl__debug_nvaccel_iop_late);
+     sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h0);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h1);
+@@ -3186,11 +3193,11 @@ void NVResource::pageoff(IOAccelEvent *ev, bool a1, bool *out, unsigned long lon
+         // (the copy into them rides the GPU job that wrote the surface). A CPU lock - a screenshot, a window or Dock
+         // capture - waits for that mark as a normal IOSurfaceLock waits for the GPU on Apple's drivers, instead of the
+         // plugin guessing at commit which surfaces are captures (NMXSurfaceWaitAll). Bounded: nvSurfWaitReady gives up
+-        // after kSurfGpuWaitMs and drops the mark, so a hung GPU never holds WindowServer's lock path.
++        // after nmxaccel_surf_wait_ms and drops the mark, so a hung GPU never holds WindowServer's lock path.
+         if (surf && !nvSurfWaitReady(_ZNK9IOSurface12getSurfaceIDEv(surf))) {
+             static unsigned said;
+             if (said++ < 16) ALOG("pageoff: surface %u: the GPU write it waited for did not finish in %u ms - read as it is",
+-                                  _ZNK9IOSurface12getSurfaceIDEv(surf), kSurfGpuWaitMs);
++                                  _ZNK9IOSurface12getSurfaceIDEv(surf), surfGpuWaitMs());
+         }
+ #endif
+         IOAccelResource2::pageoff(ev, a1, out, a3);
+@@ -4007,8 +4014,8 @@ IOReturn NVAccel::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1,
+  * (nvmtl_ws_mark_pending / nvmtl_ws_mark_ready, the "late" ordering NMXAccel gets because it does not publish
+  * NVAccelSurfaceWait as NVAccel). With the marks taken, commitAndWaitUntilSubmitted only waits until scheduled, and both
+  * per-frame waits on WindowServer's main thread go (the composite, and CoreDisplay's DisplaySurface::AccessComplete).
+- * The present then runs here on a thread call: wait for the frame's mark (nvSurfWaitReady, at most 100 ms, after which
+- * the frame is presented anyway and counted), copy or flip it, and only then complete the transaction
++ * The present then runs here on a thread call: wait for the frame's mark (nvSurfWaitReady, at most nmxaccel_surf_wait_ms
++ * (800 ms), after which the frame is presented anyway and counted), copy or flip it, and only then complete the transaction
+  * (isTransactionComplete stays false while the worker is busy; signalTransactionInterrupt makes the family ask again),
+  * which is the shape nullmoth's NVIDIA pipe already uses for its flips (nvAccelIopAsyncRun).
+  *   Why the plugin's mark and not the GPU's own fence (an xe syncobj point or the exec's seqno): the copy path reads
+@@ -4780,7 +4787,7 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
+     nmxStage(kNmxStMark, markAt, mach_absolute_time());
+     if (!markReady) {   // the composite did not finish in 100 ms: shown as it is (the plugin's GPU is hung)
+         const SInt64 n = OSAddAtomic64(1, &gCntNmxMarkLate);
+-        if (n < 8) ALOG("nmx: surface 0x%x not finished on the GPU after 100 ms -- presented anyway (%lld so far)", sid, (long long)n + 1);
++        if (n < 8) ALOG("nmx: surface 0x%x not finished on the GPU after %u ms -- presented anyway (%lld so far)", sid, surfGpuWaitMs(), (long long)n + 1);
+     }
+     NVAccel *a = NVAccel::gAccel;
+     if (!a) return false;
+@@ -5010,7 +5017,7 @@ NVACCEL_CNT(nmxaccel_async_wait_us,  gCntNmxWaitUs,      "microseconds WindowSer
+ NVACCEL_CNT(nmxaccel_async_lost,     gCntNmxLost,        "frames released because the framebuffer never completed their flip in 500 ms");
+ NVACCEL_CNT(nmxaccel_marks,          gCntSurfMarks,      "WindowServer GPU marks taken (pending + ready)");
+ NVACCEL_CNT(nmxaccel_mark_waits,     gCntSurfWaits,      "presents (and copies) that waited for their surface's GPU work");
+-NVACCEL_CNT(nmxaccel_mark_timeouts,  gCntSurfTimeouts,   "presents whose surface was not finished on the GPU within 100 ms (presented anyway)");
++NVACCEL_CNT(nmxaccel_mark_timeouts,  gCntSurfTimeouts,   "presents whose surface was not finished on the GPU within nmxaccel_surf_wait_ms (presented anyway)");
+ SYSCTL_INT(_debug, OID_AUTO, nmxaccel_mark_wait_max_us, CTLFLAG_RW | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest wait for a surface's GPU work, us (write 0 to reset)");
+ NVACCEL_CNT(nmxaccel_flips,          gCntNmxFlips,       "frames flipped to (PLANE_SURFLIVE showed their scan-out buffer)");
+ NVACCEL_CNT(nmxaccel_flip_unbound,   gCntNmxFlipUnbound, "frames copied because their surface has no scan-out buffer (or another size)");

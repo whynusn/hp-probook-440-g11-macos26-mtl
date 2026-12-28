@@ -82,3 +82,16 @@ log show --last 60m --style compact 2>/dev/null | grep -E 'building pipeline .* 
   sed -E 's/.*took ([0-9.]+) seconds.*/\1/' | sort -n | \
   awk '{a[NR]=$1; s+=$1} END {print "count", NR, "sum", s, "median", a[int(NR/2)+1], "max", a[NR]}'
 ```
+
+## 7. blackrion 0.1.8 MTL 栈（2026-12-28 21:09 起）
+
+重启后（stage3b 之前，NMXAccel 仍是 100 ms wait、插件仍是 classic descriptor model、translator 被重签成 `8970f84a…` 导致 spvcache 失效）：
+
+- 冷缓存阶段：`debug.nmxaccel_mark_timeouts=347`（旧栈 8 次）、`mark_wait_max_us=101126`、`mark avg 19728 µs`、`flip avg 4332 µs`、`total avg 24093 µs`、`vbl_miss 17098/20123`（85%）、`flips 21315`（~30 fps）；用户看到展开控制中心/拖窗口时画面跳动。
+- 热缓存后（21:25，Capy 应用重负载：WebKit GPU 329% CPU、Capy Helper 139%、WindowServer 43%）：`mark avg 17530 µs`、`flip avg 4295 µs`、`total avg 21859 µs`、`vbl_miss 62115/72583`（86%）、`flips 76416`（25.8 Hz）、`mark_timeouts 384`。
+- GPU 频率：cool 档 `slpc_max=1200`、`slpc_min=800`，`debug.intelxe.sensors: act 1200 MHz, req 1200 MHz, RP0 2200, RPn 800`。
+- adaptive display boost（cool，`slpc_profile=0`、`disp_boost=1`、`disp_boost_adapt=1`、`disp_boost_mhz=0`、`disp_boost_ms=200`、`disp_boost_idle_ms=400`）：`steps 1000/1100/1200`、`a_grants 33`、`a_renewals 694`、`stepups 62`、`ineffective 31`、`held 20630`、`holdfails 16`、`step0_ms 6747 step1_ms 6565 step2_ms 17626`、`a_boosted_ms 30939`——boost 升到 1200 仍清不掉错帧，随后 hold-off。
+- surfvram（21:25）：`surfvram 2 (budget 2048 MB): 166 backings, 225 MB; adopted 9882, refused 0; imports 55347, misses 311; dirty 58421 (failed 2292); page-offs 361, page-ons 0, scan-out page-offs 10, copy failures 0 (timeouts 0), 1269252 us copying`；`tile4: layout cap 1 (VRAM2 reader pid 202); VRAM2 imports 55347, layout refusals 0; live Tile4 backings 0`。
+- `debug.intelxefb_pacing`：120.001 Hz、flips 25.755 Hz、late 0；`vbl client 0 NMXDisplayPipe on 221419 calls (74.6 Hz)`。
+
+**2026-12-28 22:05 stage3c（等重启验证）**：800 ms surface wait、descriptor-buffer 默认模型、官方 translator（复用 163 个 spvcache）、adaptive display boost 上限 RP0（cool 档 `disp_boost_max_mhz=2200`）、光标 SAGV/DDB 水位。重启后按 `docs/mtl-kernel-0.1.8.md` 末尾的清单验证。

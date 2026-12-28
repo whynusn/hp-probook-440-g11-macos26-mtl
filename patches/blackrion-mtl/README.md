@@ -89,3 +89,47 @@ bundle 组装：`~/.capy/work/build-mtl-bl/bundle`（基于上次 bundle，替�
 **状态**：已编译、bundle check 通过，**未实机启动**。
 
 **附注**：stage3 时看到的 Spotlight/mediaanalysisd `MPSLibrary::MPSKey_Compile → MTLReportFailure` SIGABRT 在 440 0.1.7 栈上同样出现（2026-12-28 20:12 Spotlight、20:19 mediaanalysisd），不是 blackrion 内核特有，属于 0.1.8 用户态插件/翻译器的独立问题。
+
+## IntelXeFB-NMXAccel-mtl-smooth.patch
+
+流畅度修复与诊断（commit `c25b647`，基于 `mtl-uma-surfvram`）。
+
+**背景**：2026-12-28 21:09 重启后新栈（blackrion 0.1.8 MTL）能日常使用，但展开控制中心/拖动窗口时出现「上下左右瞬间频繁移动」的撕裂/跳动，约 10 分钟后随热缓存消失。定位到两处：
+
+- **NMXAccel 的 surface wait 是 100 ms**：blackrion 源码 `kSurfGpuWaitMs = 100`，而官方 0.1.8 release 二进制里是 800 ms（`otool` 反汇编：旧栈 `movl $0x320` = 800，新栈 `movl $0x64` = 100）。冷缓存编译着色器时一帧 100–800 ms，100 ms 超时后 present 把还在被 GPU 写的 scan-out buffer 翻上屏 → 撕裂/窗口跳动。实测新栈 `debug.nmxaccel_mark_timeouts=347`（旧栈 8 次），`mark_wait_max_us=101126`。
+- **IntelXeFB 光标平面缺 SAGV/transition 水位**：UMA 上光标 plane 的 `CUR_WM_SAGV`/`CUR_WM_SAGV_TRANS`/`CUR_WM_TRANS` 与 `CUR_WM1..5` 未写，且缩 plane 1 的 DDB 时没有检查 plane 1 的水位块数是否放得下。
+
+**内容**：
+
+- `nullmoth/kexts/NVRM/accel/nvrm-accel.cpp`：`kSurfGpuWaitMs` 改为 `static int gSurfGpuWaitMs = 800;` + `surfGpuWaitMs()` clamp [10, 2000]，新增 sysctl `debug.nmxaccel_surf_wait_ms`（RW，默认 800）并注册；日志/注释/计数器描述同步更新。
+- `kernel/IntelXeFB/IntelXeFB.cpp`：新增 `CUR_WM_SAGV`/`CUR_WM_SAGV_TRANS`/`CUR_WM_TRANS`/`PLANE_WM1`/`PLANE_WM1_SAGV` 常量；`cursorInit` 用 `intelxeuma::cursorDdbPlan(buf, cur, kCurDdbBlocks, rd(PLANE_WM1(p,0)), rd(PLANE_WM1_SAGV(p)), ...)`；`cursorWriteLocked` 在 UMA 上补 `CUR_WM(p,1..5)=0`、`CUR_WM_SAGV=CUR_WM_EN|8<<14|24`、`CUR_WM_SAGV_TRANS=0`、`CUR_WM_TRANS=0`；stop 路径清 `CUR_WM_SAGV`；`setCursorImage` 用 `intelxeuma::clampCursorDim`；`pmInfo` 增加 CUR_WM1-5/CUR_WM_SAGV/CUR_WM_SAGV_TRANS/CUR_WM_TRANS/PLANE_BUF_CFG1/PLANE_WM1_0/PLANE_WM1_SAGV/PLANE_SURF/PLANE_SURFLIVE/PLANE_CTL/PLANE_STRIDE/FRMCOUNT/underruns，buffer 2048→4096；`intelxefb_peek/pminfo/blinfo/edidinfo/hpdinfo/vrrinfo` 去掉 `rootOnly()` 改为非 root 可读（poke/bl/mode/dpcd/link/vrr/pm/hpd/irq 仍 root-only）。
+- `kernel/IntelXeFB/IntelXeUma.h`：新增 `cursorDdbPlan(planeBuf, curBuf, curBlocks, wm0, wmSagv, newPlaneBuf, curDdbStart)`（缩 plane 1 DDB 前检查 `wmBlocks <= end - curBlocks + 1`），`cursorDdbSplit` 改为调用 `cursorDdbPlan(...,0,0,...)`；新增 `clampCursorDim(d)`。
+- `kernel/IntelXeFB/tests/mtl_display_test.cpp`：新增 cursorDdbPlan 水位断言。
+
+**构建与测试（本机已验证）**：
+
+```sh
+cd ~/.capy/work/blackrion/kernel/IntelXe
+python3 build.py --sdk ~/.capy/work/build018/external/MacKernelSDK \
+    --firmware ~/.capy/work/mtl-fw --output ~/.capy/work/build-mtl-bl --only IntelXeFB
+cd ../IntelXeFB/tests
+c++ -std=c++17 -I.. -o /tmp/mtl_display_test mtl_display_test.cpp && /tmp/mtl_display_test
+# 其余：pacing_test、scale_test、vrrvbl_test、vrrwindow_test、edidhpd_test、plan_test 全部通过
+
+cd ~/.capy/work/blackrion/nullmoth/build
+OUT=~/.capy/work/build-mtl-bl MACKERNELSDK=~/.capy/work/build018/external/MacKernelSDK bash build-intelxe.sh kexts
+```
+
+**状态**：已装进 bundle 并 stage3 安装（2026-12-28 21:48），等重启验证。
+
+## 2026-12-28 22:00 追加：display boost 自己的上限（`disp_boost_max_mhz`）
+
+cool 档 `slpc_max=1200` 时，0.1.8 的 adaptive display boost 被 `xeBoostClamp` 钳在 slpc_max，只能到 1200 MHz；实测 `debug.intelxe.disp_boost_stats` 显示 `steps 1000/1100/1200`、`ineffective 31`、`held 20630`——boost 试了但清不掉错帧，随后进入 hold-off。上游 0.1.8 的 blur boost（90 → 173–177 fps）需要能升到 RP0。
+
+- `kernel/IntelXe/xe_slpcboost.h`：`XeSlpcBounds` 增加 `userBoostMax`；新增 `xeDispCeiling(b)`（`disp_boost_max_mhz` 或 slpc_max，clamp 到 [RPn, RP0]）与 `xeDispClamp`；`xeDispFloor`/`xeDispAdaptFloor` 改用 `xeDispClamp`（`slpc_boost` 的 10 s lease 仍用 `xeBoostClamp`，不越过 slpc_max）。
+- `kernel/IntelXe/xe_core.cpp`：`gDispBoostMaxMhz` + `slpcBounds()` 传入；`dispAdaptCfg` 的 top/step0/step1 用 `xeDispClamp`；`xeDispBoostStats`/`dispAdaptStats` 用 `xeDispClamp` 报告。
+- `kernel/IntelXe/IntelXe.cpp` / `IntelXe.h`：sysctl `debug.intelxe.disp_boost_max_mhz`（0 = slpc_max，默认；写时 `xeDispBoostKnob()` 立即重算）。
+- `tests/dispboost_test.cpp`：新增 5 条断言（display boost 可越过 slpc_max 到自己的上限、slpc_boost 仍被 slpc_max 钳住、disp_boost_mhz 在上限内、上限钳 top、lease 结束回到 slpc_min）。`dispboost_test` 222 checks 0 failed、`slpcboost_test` 128 checks 0 failed。
+- `scripts/tune.sh`：cool 档 `disp_boost_max_mhz=2200`（RP0），balanced/performance `0`（= slpc_max=2200）。
+
+**状态**：IntelXe.kext 已重编（`build.py --only IntelXe --surfvram 2`）并更新进 bundle，`xe-mtl.sh check` 通过，等 stage3 安装 + 重启验证（`debug.intelxe.disp_boost_stats` 的 `steps` 应出现 1500/1850/2200 或 1700/1950/2200，`a_floor_mhz` 可到 2200，`debug.intelxe.sensors` 在 boost 时 act 2200）。

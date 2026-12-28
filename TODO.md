@@ -6,17 +6,42 @@
 
 ## 本机当前驱动栈
 
+2026-12-28 21:09 起日常系统是 **blackrion 0.1.8 MTL 栈**（`xe-mtl.sh stage3`，bundle 在 `~/.capy/work/build-mtl-bl/bundle`）；旧的 440 0.1.7 栈保留为回滚目标（`xe-mtl.sh rollback --apply`）。
+
 | 组件 | 版本 | 位置 |
 |---|---|---|
-| `IntelXe.kext` | 0.1.7（440 MTL fork，闭源二进制） | EFI `EFI/OC/Kexts` |
-| `IntelXeFB.kext` | 0.1.8（0.1.8 源码 + 440 补丁合并版） | `/Library/Extensions` |
-| `NMXAccel.kext` | 0.1.8 + MTL/LNL personality + 800 ms surface wait | `/Library/Extensions` |
-| `NMXAGDC.kext` | 0.1.5（0.1.8 包内） | `/Library/Extensions` |
-| `NVMTLDriverLib.bundle` | 0.1.8（nullmoth 3.0/3.1） | `/Library/GPUBundles` |
-| `nvmtl/*.dylib` | 0.1.8（Mesa/ANV、Vulkan、AV1/HEVC 编解码） | `/Library/GPUBundles/nvmtl` |
-| `NVMTLDriver.bundle`（SSV） | 0.1.8 | `/System/Library/Extensions` |
+| `IntelXe.kext` | 0.1.8 blackrion MTL（`mtl-smooth`：iGPU surfvram + MTL PWM 背光 + display boost 上限） | EFI `EFI/OC/Kexts` |
+| `IntelXeFB.kext` | 0.1.8 blackrion MTL（PWM 背光 + 光标 SAGV/DDB 水位 + 可读诊断） | `/Library/Extensions` |
+| `NMXAccel.kext` | 0.1.8 blackrion（800 ms surface wait + `debug.nmxaccel_surf_wait_ms`） | `/Library/Extensions` |
+| `NMXAGDC.kext` | 0.1.8 blackrion | `/Library/Extensions` |
+| `NVMTLDriver.bundle` | 0.1.8 blackrion 重编（`-DNVMTL_DESC_DEFAULT_BUFFER=1`）+ 官方 0.1.8 translator（`c3aaddbd…`，字节一致）+ 官方 `nvmtl-air-dis` | `/Library/GPUBundles` |
+| `nvmtl/*.dylib` | 0.1.8（Mesa/ANV、Vulkan、AV1/HEVC 编解码）+ `nvrm610.conf` + 163 个 `c3aaddbd` spvcache | `/Library/GPUBundles/nvmtl` |
 | `HybridPM.kext` | 0.1.7（440）+ MCHBAR PL1/PL2 守护 | EFI `EFI/OC/Kexts` |
-| `IntelXeFB-0.1.8.kext` | 同上，安装包备份 | `dist/` |
+| `NVMTLDriverLib.bundle` | 已移除（新栈用 `/Library/GPUBundles/NVMTLDriver.bundle`，`NVMTLDriver.use-library` 存在） | — |
+| `IntelXeFB-0.1.8.kext` | 旧栈合并版，安装包备份 | `dist/` |
+
+## 0. blackrion 0.1.8 MTL 栈（2026-12-28 21:09 起）已消费的上游优化
+
+内核态（blackrion 0.1.8 源码 + 本仓库 `patches/blackrion-mtl/` 补丁）：
+
+- ✅ **0.1.8 内核全部修复/新增**：VRR timing、`xe_waaudit`（`wa_skip`/`ggtt_wa`）、`xe_l2flush`（`l2flush_fw`）、`xe_waitlat`（`sync_spin_us`/`waitlat_stats`）、`ds_wmb`、`ctx_policies`、`exec_tlb_dep`、`range_inval`、`ggtt_inval_wait`、`hugepages`、`irq`/`irq_wake`、`rc6`/`rc_yield`、`media_slpc`、`vcs_single`、`video`、`sensors_raw`、`catdiag`/`catpatch`、`dumpexec`/`execlog`、`g2h`、`hwconfig`、`default_lrc` 等（`debug.intelxe.build: rc018d`）。
+- ✅ **display boost 分步提频**（`xe_slpcboost.h` XeDispAdapt）：`disp_boost_adapt=1`、`disp_boost_misses=1`、`disp_boost_ms=200`、`disp_boost_idle_ms=400`、`disp_boost_mhz=0`、`slpc_profile=0`（cool 档也开）。**本仓库追加** `debug.intelxe.disp_boost_max_mhz`：cool 档 SLPC 持续上限 1200 MHz，display boost 自己的上限 RP0 2200 MHz（只在错帧时触发、自适应分步、无效自动 hold-off）。
+- ✅ **iGPU surfvram / system pool**（M2/M3，`mtl-uma-surfvram`）：`surfvram=2`，系统内存 backing（`allocSys` + `DmaMap`，WC pinned），`svCopyBo` CPU 拷贝，`debug.intelxe.surfvram=2`。
+- ✅ **MTL PWM 背光**（M3，`mtl-pwm-backlight`）：`debug.intelxefb_blinfo` mode `mtl-pwm`。
+- ✅ **IntelXeFB 0.1.8**：VRR stamp 修复（`vrr_stamp=3`、`vrr_vbl=1`、`vrr_lfc=1`）、pacing、scaler late detach、wa_skip、gpuscale（opt-in）、光标 SAGV/transition 水位 + DDB 水位检查（`mtl-smooth`）。
+- ✅ **NMXAccel 0.1.8**：800 ms surface wait（`debug.nmxaccel_surf_wait_ms`，blackrion 源码原为 100 ms，官方 release 二进制是 800 ms）、VRR timing（`vrr_txn=1`）、phase 4 scan-out、PR #16 每个被读 surface 都等 app 画完。
+- ➖ **CAT error 修复（`gpgpu_preempt`）**：MTL 没有 Xe2 的 `FFSC_PERCTX_PREEMPT_CTRL`，`IntelXe.cpp:1171` 对 `graphicsVerx100 < 2000` 强制 `gGpgpuPreempt = 0`；`debug.intelxe.gpgpu_preempt=0`。0.1.7 栈同样为 0，本机未再出现 CAT fault。
+
+用户态（0.1.8 插件 + 本仓库构建）：
+
+- ✅ **descriptor-buffer 模型默认**：`NVMTLDriver` 用 `-DNVMTL_DESC_DEFAULT_BUFFER=1` 重编（官方 release 是 `RELEASE=1 DESC_DEFAULT=buffer`；不加 `RELEASE` 以保留 `ANV_UFENCE=1` 与诊断）。app 进程默认 buffer 模型（CPU per draw 低 4–29%），WindowServer 保持 classic。
+- ✅ **官方 0.1.8 translator 字节一致**（sha256 `c3aaddbd…`，不重签）：复用 `/Library/GPUBundles/nvmtl/spvcache` 里 163 个官方 0.1.8 缓存条目，消除重启后的冷缓存编译风暴（spvcache key = translator 文件 sha256）。
+- ✅ **nullmoth 3.0/3.1**、**PR #16 framebuffer-fetch overlap 检查 5–15×**、**Safari 硬解**（`intelxedec-webkit`）、**摄像头 4:2:2**、**Chromium 157+ GPU sandbox**、**Zink/Vulkan**、**Metal 4**（opt-in，`mtl4_e2e` 50 PASS / 2 FAIL，暂不启用）。
+- ✅ **用户态 opt-in**：`INTELXEDEC_DIRECT=all`、`NVMTL_ICB_DGC=1`、`NVMTL_SPARSE_TEXTURES=1`、`NVMTL_SPARSE_TIER2=1`、`ANV_UFENCE=1`（见 2.3）。
+- ⬜ **MPS 管线编译失败**（Spotlight/mediaanalysisd `MPSLibrary::MPSKey_Compile → MTLReportFailure` SIGABRT）：440 0.1.7 栈同样出现，属 0.1.8 用户态插件/翻译器独立问题，未修。
+- ⬜ **iconservicesagent 100% CPU**：新栈上仍偶发（生成图标时），未定位。
+- ⬜ **`NVMTL_GUC_LOW_LATENCY`**（`/Library/GPUBundles/NVMTLDriver.low-latency`）：默认关；上游记录 B580 上开它后 6 次运行 3 次 CAT error + GT reset（原因未明），本机暂不启用。
+- ⬜ **`NVMTL_ASYNC_TEX_UPLOAD=1`**、**`NVMTL_CS_HAZARD=1`**、**`NVMTL_CONC_NO_BARRIER=1`**、**`NVMTL_BUFREUSE_ANYTIME=1`**：默认关的 opt-in，未在本机 A/B。
 
 ## 1. 已适配并生效
 

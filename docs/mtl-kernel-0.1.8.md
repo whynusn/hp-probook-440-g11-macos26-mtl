@@ -119,3 +119,67 @@ tile4: live Tile4 backings 0, 0 MB (Flat-CCS 0, 0 MB, knob 1); page-offs Tile4 0
 - **未实机启动**。
 
 **附注**：stage3 时的 Spotlight/mediaanalysisd `MPSLibrary::MPSKey_Compile → MTLReportFailure` SIGABRT 在 440 0.1.7 栈上同样出现（2026-12-28 20:12 Spotlight、20:19 mediaanalysisd，`Espresso::MPSEngine::mps_convolution_kernel::__launch`），不是 blackrion 内核特有，属于 0.1.8 用户态插件/翻译器的独立问题。
+
+## 2026-12-28 21:09 stage3 实机运行：blackrion 0.1.8 MTL 栈成为日常系统
+
+把 `mtl-pwm-backlight` + `mtl-uma-surfvram` 分支构建的完整 bundle（`~/.capy/work/build-mtl-bl/bundle`）用 `xe-mtl.sh stage3 --apply` 装进 EFI + `/Library` 后重启，新栈加载并可用：
+
+```
+io.github.yusufklncc.IntelXe (0.1.8) FFD9CA6A
+io.github.yusufklncc.IntelXeFB (0.1.8) 292D15EF
+com.nullmoth.NMXAccel (0.1.8) A57CC058
+com.nullmoth.NMXAGDC (0.1.8) 0EF2E84B
+```
+
+- 背光 `mtl-pwm` 正常（`debug.intelxefb_blinfo` sets/restores/errors 0）。
+- `debug.intelxe.surfvram=2`：`surfvram 2 (budget 2048 MB): 166 backings, 225 MB; adopted 9882, refused 0; imports 55347, misses 311; dirty 58421 (failed 2292); page-offs 361, page-ons 0, scan-out page-offs 10, copy failures 0 (timeouts 0), 1269252 us copying`；`tile4: layout cap 1 (VRAM2 reader pid 202); VRAM2 imports 55347, layout refusals 0; live Tile4 backings 0`。
+- WindowServer 合成面是 surface 3（2560x1600，private image + fold 到 scan-out buffer，phase 4 engaged），不是 surfvram backing；sid 19（WindowServer 1894x1390）是 surfvram backing。
+- 显示：2560x1600 @ 120 Hz，UI 1280x800 HiDPI；`debug.intelxefb_pacing` 120.001 Hz、flips 25.755 Hz、late 0。
+- 用户反馈：展开「控制」面板或拖动窗口时出现「上下左右瞬间频繁移动」的撕裂/跳动，约 10 分钟后随热缓存消失；热缓存后流畅度回到 0.1.7 水准。
+
+### 根因 1：NMXAccel surface wait 100 ms（已修）
+
+blackrion 源码 `kSurfGpuWaitMs = 100`，官方 0.1.8 release 二进制是 800 ms（`otool` 验证：旧栈 `movl $0x320`，新栈 `movl $0x64`）。冷缓存编译着色器时一帧 100–800 ms，100 ms 超时后 present 把还在被 GPU 写的 scan-out buffer 翻上屏 → 撕裂/窗口跳动。实测新栈 `debug.nmxaccel_mark_timeouts=347`（旧栈 8 次），`mark_wait_max_us=101126`。
+
+修复（`mtl-smooth` commit `c25b647`）：`gSurfGpuWaitMs = 800` + sysctl `debug.nmxaccel_surf_wait_ms`（RW，默认 800，clamp 10..2000）；同时补 IntelXeFB 光标 SAGV/transition 水位与 DDB 水位检查、把 `peek/pminfo/blinfo/edidinfo/hpdinfo/vrrinfo` 改为非 root 可读。补丁 [`patches/blackrion-mtl/IntelXeFB-NMXAccel-mtl-smooth.patch`](../patches/blackrion-mtl/IntelXeFB-NMXAccel-mtl-smooth.patch)。
+
+### 根因 2：translator 被重签导致 spvcache 全部失效（已修）
+
+spvcache 的 key 是 `libnvmtl_translate.dylib` 文件内容的 sha256（`NVMTLLibraryLoad.m: nvmtl_translator_cache_tag`）。bundle 里的 translator 之前被 `codesign -f -s -` 重签过，sha256 从官方 0.1.8 的 `c3aaddbd…` 变成 `8970f84a…`，于是 `/Library/GPUBundles/nvmtl/spvcache` 里 163 个官方 0.1.8 缓存（`sha256-c3aaddbd…`）全部用不上，新栈重启后每个着色器都要重新 SPIR-V → Intel ISA 编译（0.5–1.5 s/管线），这正是 347 次 mark timeout 和跳动的来源。
+
+修复：bundle 的 `GPUBundles/NVMTLDriver.bundle/Contents/MacOS/libnvmtl_translate.dylib` 换回官方 0.1.8 原文件（**不再重签**，sha256 `c3aaddbd…` 字节一致），`nvmtl-air-dis` 也换回官方 0.1.8 版本；`spvcache` 里 163 个 `c3aaddbd` 条目直接复用。translator 源码与 blackrion 树完全一致（diff 无差异），只是构建/签名不同。
+
+### 根因 3：descriptor buffer 模型默认值缺失（已修）
+
+官方 0.1.8 release 插件用 `RELEASE=1 DESC_DEFAULT=buffer` 构建（`docs/design/DESCRIPTOR-MODEL.md` §18：buffer 模型对 app 默认开、WindowServer 保持 classic；CPU per draw 低 4–29%）。之前重编的 `NVMTLDriver` 没带 `-DNVMTL_DESC_DEFAULT_BUFFER=1`，日志是 `descriptor model CLASSIC (descriptor sets; default)`。
+
+修复：用 `-DNVMTL_DESC_DEFAULT_BUFFER=1` 重编 `NVMTLDriver`（**不加** `-DNVMTL_RELEASE=1`：release 会 `nvmtl_release_forget_env` 丢掉 `ANV_UFENCE=1`，且 conf 文件不接受 `ANV_*` 键；非 release 只多日志/诊断，性能路径相同）。重编后 strings 含 `default (a build with DESC_DEFAULT=buffer)` / `default for WindowServer`；app 进程走 buffer 模型，WindowServer 仍 classic。
+
+### 根因 4：cool 档 adaptive display boost 被 slpc_max 钳在 1200（已修）
+
+`tune.sh` 已把三档都设为 `disp_boost=1`、`disp_boost_adapt=1`、`disp_boost_mhz=0`、`disp_boost_ms=200`、`disp_boost_idle_ms=400`、`disp_boost_misses=1`，cool 档 `slpc_profile=0`（否则 `dispGate()` 拒绝 boost）。但 0.1.8 的 `xeBoostClamp` 把 display lease 钳在 `slpc_max`（cool=1200），实测 `debug.intelxe.disp_boost_stats`：`steps 1000/1100/1200 a_grants 33 a_renewals 694 stepups 62 ineffective 31 held 20630 holdfails 16`——boost 升到 1200 仍清不掉错帧，随后进入 hold-off。
+
+修复：blackrion `mtl-smooth` 追加 `debug.intelxe.disp_boost_max_mhz`（display boost 自己的上限，0 = slpc_max，clamp [RPn, RP0]；`slpc_boost` 的 10 s lease 仍受 slpc_max 约束）；cool 档设 `disp_boost_max_mhz=2200`，SLPC 持续上限仍是 1200、slpc_min 800、EPP 200、PL1 15 W / PL2 30 W 不变。boost 只在错帧时触发、按 0.1.8 的自适应规则分步升频（1500/1850/2200 或 1700/1950/2200），无效时自动 hold-off。
+
+### 2026-12-28 22:05 stage3c 安装内容（等重启验证）
+
+- `IntelXe.kext`：`disp_boost_max_mhz`（`build.py --only IntelXe --surfvram 2`，`IntelXeSurfVramDefault=2`）。
+- `IntelXeFB.kext`：光标 SAGV/DDB 水位 + 可读诊断（`068d80d9`）。
+- `NMXAccel.kext`：800 ms surface wait + `debug.nmxaccel_surf_wait_ms`（`0f5cb7d6`）。
+- `NVMTLDriver.bundle`：`-DNVMTL_DESC_DEFAULT_BUFFER=1` 重编插件 + 官方 0.1.8 translator（`c3aaddbd…`，字节一致）+ 官方 `nvmtl-air-dis`。
+- `tune.sh`：cool `disp_boost_max_mhz=2200`，`debug.nmxaccel_surf_wait_ms=800`。
+
+重启后验证清单：
+
+```sh
+sysctl debug.nmxaccel_surf_wait_ms          # 800
+sysctl debug.intelxe.disp_boost_max_mhz     # 2200 (cool)
+sysctl debug.intelxe.disp_boost_stats       # steps 1500/1850/2200 或 1700/1950/2200；a_floor_mhz 可到 2200
+sysctl debug.intelxe.sensors                # boost 时 act 2200；空闲 800
+sysctl debug.nmxaccel_mark_timeouts         # 冷启动编译风暴期间应接近 0（不再 100 ms 超时翻未画完的帧）
+ls /Library/GPUBundles/nvmtl/spvcache | sed 's/.*sha256-//' | cut -c1-12 | sort | uniq -c   # 只有 c3aaddbd
+log show --last 10m --style compact --predicate 'process == "WindowServer" AND eventMessage CONTAINS "descriptor model"'  # CLASSIC (default for WindowServer)
+log show --last 10m --style compact --predicate 'eventMessage CONTAINS "descriptor model BUFFER"'                        # app 进程 BUFFER
+sysctl debug.intelxefb_pminfo               # CUR_WM_SAGV/CUR_WM1-5/PLANE_WM1_0/PLANE_WM1_SAGV/PLANE_BUF_CFG1/underruns
+sysctl debug.intelxefb_blinfo               # mode mtl-pwm, errors 0
+```

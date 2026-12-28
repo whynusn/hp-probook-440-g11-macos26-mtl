@@ -1,8 +1,8 @@
 # HP ProBook 440 G11 · macOS 26 (Tahoe) · Meteor Lake iGPU
 
-HP ProBook 440 G11 上 macOS 26.7 的 Intel Arc 核显（Meteor Lake，8086:7D55）适配与优化记录：在 440 的 0.1.7 黑苹果栈基础上，把上游 `intel-gpu-macos-driver` 0.1.8 的官方组件移植到 Meteor Lake，并修掉 GPU 频率/功耗封顶和 0.1.8 的 MTL 匹配问题。
+HP ProBook 440 G11 上 macOS 26.7 的 Intel Arc 核显（Meteor Lake，8086:7D55）适配与优化记录：从 440 的 0.1.7 黑苹果栈起步，把上游 `intel-gpu-macos-driver` 0.1.8 的全部优化（内核 + 用户态）消费到 Meteor Lake，最终切到基于 0.1.8 源码的 `blackrion/intelxe-mtl` MTL 栈（iGPU surfvram、MTL PWM 背光、800 ms surface wait、descriptor-buffer 默认模型、官方 translator/spvcache 复用、adaptive display boost），并保留 440 0.1.7 栈作为回滚目标。
 
-> English summary: HP ProBook 440 G11 (Core Ultra 5 125H, Meteor Lake, Arc Graphics 8086:7D55) running macOS 26.7. This repo records the Meteor Lake bring-up fixes on top of the 440 0.1.7 stack and the port of the official 0.1.8 user-space components (NMXAccel, NMXAGDC, NVMTLDriverLib, nvmtl, system-volume copy) to MTL, including the NMXAccel Info.plist MTL personality that 0.1.8 dropped, the 800 ms surface-wait patch, the HybridPM MCHBAR PL1/PL2 guard, and the GPU clock cap removal. `IntelXe.kext` stays at the 440 0.1.7 MTL fork because upstream 0.1.8 does not support Meteor Lake.
+> English summary: HP ProBook 440 G11 (Core Ultra 5 125H, Meteor Lake, Arc Graphics 8086:7D55) running macOS 26.7. This repo records the Meteor Lake bring-up and the port of upstream `intel-gpu-macos-driver` 0.1.8 to MTL. The daily driver since 2026-12-28 is the blackrion 0.1.8 MTL stack (iGPU surfvram with system-memory backings, MTL PWM backlight, 800 ms surface wait, cursor SAGV watermarks, adaptive display boost with its own RP0 ceiling) with a rebuilt NVMTLDriver plugin (`-DNVMTL_DESC_DEFAULT_BUFFER=1`, apps use the descriptor-buffer model, WindowServer stays classic) and the byte-identical official 0.1.8 translator so the 163-entry spvcache is reused. The 440 0.1.7 stack remains the rollback target.
 
 ## 机器
 
@@ -109,7 +109,29 @@ HP EC 会在开机和 S0ix 唤醒后把 PL1 17 W / PL2 35 W 写进 MCHBAR `0x59A
 - [`docs/findings.md`](docs/findings.md)：根因分析（GPU 封顶、PL1/PL2、0.1.8、MTL 支持现状、着色器缓存行为）。
 - [`docs/performance.md`](docs/performance.md)：实测数据（错帧率、present 各阶段、着色器编译耗时、系统设置切换耗时）。
 
-### 8. 前期工作（CachyOS 侧，2026-12-25 ~ 12-27）
+### 8. blackrion 0.1.8 MTL 栈（2026-12-28 21:09 起，当前日常系统）
+
+`blackrion/intelxe-mtl`（0.1.8 源码 + MTL bring-up）加上本仓库的补丁后成为日常系统，bundle 在 `~/.capy/work/build-mtl-bl/bundle`，安装/回滚用 `xe-mtl.sh stage3 --apply` / `rollback --apply`。补丁见 [`patches/blackrion-mtl/`](patches/blackrion-mtl/README.md)，细节见 [`docs/mtl-kernel-0.1.8.md`](docs/mtl-kernel-0.1.8.md)。
+
+| 组件 | 版本 | 说明 |
+|---|---|---|
+| EFI `IntelXe.kext` | 0.1.8 blackrion `mtl-smooth` | iGPU surfvram（系统内存 backing）、`disp_boost_max_mhz`、0.1.8 内核全部修复（wa audit、l2flush、waitlat、catdiag 等） |
+| `/Library/Extensions/IntelXeFB.kext` | 0.1.8 blackrion `mtl-smooth` | MTL PWM 背光、VRR stamp、pacing、光标 SAGV/transition 水位 + DDB 水位检查、非 root 可读诊断 |
+| `/Library/Extensions/NMXAccel.kext` | 0.1.8 blackrion `mtl-smooth` | 800 ms surface wait（`debug.nmxaccel_surf_wait_ms`）、VRR timing、phase 4 scan-out |
+| `/Library/Extensions/NMXAGDC.kext` | 0.1.8 blackrion | — |
+| `/Library/GPUBundles/NVMTLDriver.bundle` | 0.1.8 重编 + 官方 translator | `-DNVMTL_DESC_DEFAULT_BUFFER=1`（app 默认 descriptor-buffer 模型，WindowServer classic）；translator 为官方 0.1.8 原文件（sha256 `c3aaddbd…`，不重签）→ 复用 163 个 spvcache 条目 |
+| `/Library/GPUBundles/nvmtl` | 0.1.8 | `nvrm610.conf`（`INTELXEDEC_DIRECT=all`、`NVMTL_ICB_DGC=1`、`NVMTL_SPARSE_TEXTURES=1`、`NVMTL_SPARSE_TIER2=1`）、aircache、spvcache |
+| EFI `HybridPM.kext` | 0.1.7（440）+ MCHBAR 守护 | 不变 |
+
+**2026-12-28 流畅度根因与修复**：
+
+1. **NMXAccel surface wait 100 ms**（blackrion 源码）vs 官方 release 800 ms：冷缓存编译着色器时一帧 100–800 ms，100 ms 超时后 present 把还在被 GPU 写的 scan-out buffer 翻上屏 → 展开控制中心/拖窗口时「上下左右瞬间频繁移动」。改为 800 ms + `debug.nmxaccel_surf_wait_ms`（`debug.nmxaccel_mark_timeouts` 从 347 降下来）。
+2. **translator 被重签导致 spvcache 全部失效**：spvcache key 是 translator 文件 sha256；重签把 `c3aaddbd…` 变成 `8970f84a…`，163 个官方 0.1.8 缓存全部用不上 → 重启后冷缓存编译风暴。换回官方原文件（不重签）后直接复用。
+3. **descriptor-buffer 模型默认值缺失**：官方 0.1.8 release 用 `RELEASE=1 DESC_DEFAULT=buffer` 构建；重编插件加 `-DNVMTL_DESC_DEFAULT_BUFFER=1`（不加 `RELEASE` 以保留 `ANV_UFENCE=1` 和诊断），app 进程 CPU per draw 降低。
+4. **cool 档 adaptive display boost 被 slpc_max 钳在 1200**：新增 `debug.intelxe.disp_boost_max_mhz`（display boost 自己的上限，0 = slpc_max），cool 档设 2200（RP0），SLPC 持续上限仍 1200、slpc_min 800、EPP 200、PL1 15 W / PL2 30 W；boost 只在错帧时触发、分步升频、无效自动 hold-off。
+5. **光标 SAGV/transition 水位 + DDB 水位检查**（IntelXeFB）。
+
+### 9. 前期工作（CachyOS 侧，2026-12-25 ~ 12-27）
 
 分区、OpenCore EFI（DSDT 补丁、SSDT-DISP、UEFIGraphicsFB、`_CRS` 修复）、离线安装器 U 盘、macOS 安装、440 0.1.7 驱动栈安装、GRUB 简化（3 项菜单）、内置 EFI 的 FAT32 损坏修复——详见 [`docs/efi-and-boot.md`](docs/efi-and-boot.md)。原始文件已从 CachyOS 的 btrfs 分区 `/home/wangyu/src/hp-xegfx/` 只读提取到 [`linux/`](linux/)：`PLAN.md`、`rounds/`（round-00 ~ round-27）、`scripts/`（41 个脚本）、`acpi/`（DSDT 各阶段版本、`SSDT-DISP.dsl`、原始 SSDT）、`reports/`（SysReport、EDID、Linux 基线）、`logs/`。大块安装器暂存目录和含序列号的 `config.plist`/OpenCore 日志/SMBIOS dump 未收录，见 [`linux/README.md`](linux/README.md)。
 
@@ -123,14 +145,17 @@ scripts/              安装/回滚/修复/GRUB/诊断/tune.sh/LaunchDaemon
 patches/HybridPM/     HybridPM MCHBAR PL1/PL2 守护源码补丁
 patches/IntelXeFB-0.1.8/  IntelXeFB 0.1.8 + 440 合并补丁与还原头文件
 patches/NMXAccel/     0.1.8 Info.plist（含 MTL/LNL personality）、800 ms 补丁脚本
+patches/blackrion-mtl/  blackrion 0.1.8 MTL 栈补丁（MTL PWM 背光、iGPU surfvram、800 ms wait + 光标水位 + display boost 上限）
 dist/                 构建好的 kext（HybridPM、NMXAccel、IntelXeFB 0.1.8、IntelXe 0.1.8）
 ```
 
 ## 已知限制
 
-- 上游 0.1.8 的 `IntelXe.kext` 不支持 MTL，0.1.8 的两项内核态修复（`MEMORY_CAT_ERROR`、display boost 分步提频）拿不到；440 的 MTL 补丁闭源，只能等作者更新或逆向重写。
 - 这套栈的 Metal 层是 CPU 侧翻译（AIR → SPIR-V → Intel ISA）：每个新着色器变体首次编译 0.5–1.5 s（缓存后 0.1–0.3 ms），系统设置每个面板是独立 ExtensionKit 进程，热切换约 36–400 ms，达不到 Apple Silicon 原生水平。
-- 内核态 MTL 移植仍在进行：`blackrion/intelxe-mtl`（0.1.8 + MTL bring-up，分支 `mtl-bringup`）已实现 M1a/M1b（平台描述、系统内存路径、xelpg PAT/MOCS、MTL LRC、GuC/HuC 固件），M2（ANV/Metal）、M3（内屏）、M4（媒体/电源）仍是设计稿；本机已用 MacKernelSDK + 固定固件编译出 `IntelXe.kext` 0.1.8（含 `IntelXe-MTL` personality 0x7d558086），但未安装到 EFI（会失去 440 0.1.7 已有的显示/媒体支持）。
+- MTL 没有 Xe2 的 `FFSC_PERCTX_PREEMPT_CTRL`，0.1.8 的 `gpgpu_preempt` CAT 修复在 MTL 上被内核强制为 0（`debug.intelxe.gpgpu_preempt=0`）。
+- Spotlight/mediaanalysisd 的 `MPSLibrary::MPSKey_Compile → MTLReportFailure` SIGABRT 在 440 0.1.7 栈与 blackrion 0.1.8 栈上都会出现，属 0.1.8 用户态插件/翻译器的独立问题，尚未修复。
+- `iconservicesagent` 偶发 100% CPU（生成图标时）未定位。
+- 新栈（blackrion 0.1.8 MTL）的长期稳定性仍在观察；回滚到 440 0.1.7 栈：`sudo bash ~/.capy/work/blackrion/tools/mtl/xe-mtl.sh rollback --apply`（需 EFI 挂在 `/Volumes/NO NAME`）+ 重启。
 
 ## 许可
 
