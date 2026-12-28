@@ -148,7 +148,9 @@
 
 持久化：`/Library/Application Support/IntelXePower/tune.sh`（LaunchDaemon 每 120 s 重设，含重启后自动恢复；备份 `tune.sh.bak-0129`）。
 
-- [ ] **重启验证**：`debug.intelxe.waitlat_stats` 应显示 `irq source filter`、`early wakes` 增长；`debug.nmxaccel_present_us` 的 mark 应明显下降（预期 11.7 → ~4–5 ms）；帧周期 21 ms → ~12 ms。
+- [x] **重启验证（2026-12-29 00:44）**：`irq source filter` 生效，`early wakes 289931/289975`（99.96% 的中断都在过滤程序里提前唤醒等待者）；`jobtime` 重测：`irq->waiter 609 µs → 21.4 µs`（快 28 倍）。`->irq handled` 仍显示 12.9 ms——那是 workloop 的处理时间戳，等待者已经不在那里等了，对延迟无关。实测 present：轻负载测试程序下 gap 17.6 ms（57/s）、mark 5.8 ms、flip 5.2 ms；Capy 重负载下 gap 20.6 ms（48.6/s）、mark 7.8 ms、total 12.3 ms。用户体感：Capy 内 UI 切换响应变快。
+- [ ] **mark 剩余 ~3–4 ms 的构成**：合成 CB 的 GPU 工作 ~1.0–1.4 ms + fold + 排在它前面的应用帧（GUI 进程以 100+ fps 提交）。已做 **WSprio**（blackrion `2c5b737`，[`patches/blackrion-mtl/IntelXe-ws-prio.patch`](patches/blackrion-mtl/IntelXe-ws-prio.patch)）：WindowServer 的非媒体队列建队列时给 GuC HIGH 优先级（`debug.intelxe.ws_prio`，默认 1），让合成跳过应用帧的排队。EFI 的 IntelXe.kext 已换（见 2.6 末），**等下一次重启验证**：mark 预期 5.8 → ~2–3 ms。
+- [ ] 若 WSprio 生效后 flip（等 vblank ~4.5–5 ms）成为新短板：评估把 vblank 等待与下一帧的合成重叠（改 NMXAccel 完成事务的时机，实验性）。
 - [ ] 若 mark 下降到位后 flip（等 vblank ~4.6 ms）成为新短板：评估 440 闭源栈的直提交/直翻转路径移植（见 3.3）。
 - [ ] passtime 诊断流程写进 [`docs/performance.md`](docs/performance.md) 第 8 节（已写）。
 

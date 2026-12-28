@@ -1,0 +1,54 @@
+diff --git a/kernel/IntelXe/IntelXe.cpp b/kernel/IntelXe/IntelXe.cpp
+index 538ffac..d7e016b 100644
+--- a/kernel/IntelXe/IntelXe.cpp
++++ b/kernel/IntelXe/IntelXe.cpp
+@@ -333,6 +333,7 @@ static int gtResetHandler SYSCTL_HANDLER_ARGS {
+ }
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, gt_reset, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, gtResetHandler, "I", "write 1: reset the GT (as a hang would)");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, ctx_policies, CTLFLAG_RW, &gCtxPolicies, 0, "new queues: Linux GuC scheduling policies (1 ms timeslice, 640 ms preemption timeout); 0 = GuC defaults");
++SYSCTL_INT(_debug_intelxe, OID_AUTO, ws_prio, CTLFLAG_RW, &gWsPrio, 0, "new queues of WindowServer: HIGH GuC priority (the composite does not queue behind app frames); a queue keeps the priority it was created with");
+ extern int gLrcVram;
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, usm, CTLFLAG_RD, &gUsm, 0, "rb7j: GuC page fault (UM) queues on the primary GT (boot-arg -intelxe_nousm: 0)");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, lrc_vram, CTLFLAG_RW, &gLrcVram, 0, "new exec queues: LRC and ring in VRAM (xe_lrc_init XE_BO_FLAG_VRAM_IF_DGFX); 0 = system memory as before rb7");
+diff --git a/kernel/IntelXe/IntelXe.h b/kernel/IntelXe/IntelXe.h
+index 727aaab..d9c3a2f 100644
+--- a/kernel/IntelXe/IntelXe.h
++++ b/kernel/IntelXe/IntelXe.h
+@@ -343,6 +343,8 @@ extern int gSlpcMin, gSlpcMax, gSlpcIgnoreEff, gSlpcStrategy, gSlpcProfile, gSlp
+ extern int gGucRc, gRc6Ctl, gFwHold, gMmioAddr, gRangeInval, gHugePages, gCtxPolicies, gJobTimeoutMs, gRcYield;
+ // rb7o: debug.intelxe.vcs_single (boot-arg -intelxe_vcssingle): 1 = new video queues on their first placement only (before rb7o)
+ extern int gVcsSingle;
++// WSprio: debug.intelxe.ws_prio (xe_core.cpp): WindowServer's non-media queues created at HIGH GuC priority
++extern int gWsPrio;
+ extern int gTlbEveryBatch;   // rb7k
+ extern int gTlbOp;           // tlblite: debug.intelxe.tlb_op (A/B test of the PPGTT TLB invalidation mode)
+ extern int gWaSkip;          // waaudit: debug.intelxe.wa_skip (xe_waaudit.h kXeWaSkip*), IntelXe.cpp
+diff --git a/kernel/IntelXe/xe_core.cpp b/kernel/IntelXe/xe_core.cpp
+index 34036ec..64d64db 100644
+--- a/kernel/IntelXe/xe_core.cpp
++++ b/kernel/IntelXe/xe_core.cpp
+@@ -3321,6 +3321,10 @@ static XeVm *vmCreate(uint32_t asid, bool scratch = true) {
+ int gHugePages = 1;
+ // debug.intelxe.ctx_policies: queues created from now on get Linux's GuC scheduling policies (init_policies); 0 = none.
+ int gCtxPolicies = 1;
++// WSprio: 1 (default) = WindowServer's non-media queues are created at HIGH GuC priority (xe_core.cpp, exec-queue
++// create); a queue keeps the priority it was created with, so a change needs the queues re-created (WindowServer
++// restart). 0 = the app's own priority.
++int gWsPrio = 1;
+ int gVcsSingle = 0;   // rb7o debug.intelxe.vcs_single: 1 = video queues on their first placement (before rb7o)
+ // debug.intelxe.job_timeout_ms: the job watchdog (drm_sched's job timeout, xe_guc_submit.c guc_exec_queue_timedout_job;
+ // watchRun): a queue whose oldest submitted job has not completed for this long is taken off the engine (schedule
+@@ -12062,6 +12066,13 @@ static int xeIoctlLocked(XeClientState *c, uint32_t request, uint8_t *buf) {
+ 			}
+ 			QueueProps props;
+ 			props.lowLatency = e->flags & DRM_XE_EXEC_QUEUE_LOW_LATENCY_HINT;
++			// WSprio: the composite's jobs used to queue behind app frames (mark 5.8 ms with a light app: ~2 ms of GPU
++			// work, the rest jobs queued ahead; ->irq handled no longer matters with the filter's early wakes). The GuC
++			// runs WindowServer's non-media queues at HIGH (debug.intelxe.ws_prio 0 = off; a queue keeps the priority it
++			// was created with, so a change needs the queue re-created).
++			if (gWsPrio && props.prio < 2 && !strncmp(c->name, "WindowServer", sizeof("WindowServer")) &&
++				!xeQueueMediaClass(eci.engine_class))
++				props.prio = 2;
+ 			if ((err = queueProps(e->extensions, eci.engine_class, &props))) return err;
+ 			auto *vm = static_cast<XeVm *>(c->vms.get(e->vm_id));
+ 			if (!vm) return ENOENT;
