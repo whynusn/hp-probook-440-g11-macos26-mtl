@@ -9,14 +9,14 @@
 | 组件 | 版本 | 位置 |
 |---|---|---|
 | `IntelXe.kext` | 0.1.7（440 MTL fork，闭源二进制） | EFI `EFI/OC/Kexts` |
-| `IntelXeFB.kext` | 0.1.7（440） | `/Library/Extensions` |
+| `IntelXeFB.kext` | 0.1.8（0.1.8 源码 + 440 补丁合并版） | `/Library/Extensions` |
 | `NMXAccel.kext` | 0.1.8 + MTL/LNL personality + 800 ms surface wait | `/Library/Extensions` |
 | `NMXAGDC.kext` | 0.1.5（0.1.8 包内） | `/Library/Extensions` |
 | `NVMTLDriverLib.bundle` | 0.1.8（nullmoth 3.0/3.1） | `/Library/GPUBundles` |
 | `nvmtl/*.dylib` | 0.1.8（Mesa/ANV、Vulkan、AV1/HEVC 编解码） | `/Library/GPUBundles/nvmtl` |
 | `NVMTLDriver.bundle`（SSV） | 0.1.8 | `/System/Library/Extensions` |
 | `HybridPM.kext` | 0.1.7（440）+ MCHBAR PL1/PL2 守护 | EFI `EFI/OC/Kexts` |
-| 可选 `IntelXeFB-0.1.8.kext` | 0.1.8 源码 + 440 补丁合并版，已构建未安装 | `dist/` |
+| `IntelXeFB-0.1.8.kext` | 同上，安装包备份 | `dist/` |
 
 ## 1. 已适配并生效
 
@@ -57,11 +57,11 @@
 2. 找 440 仓库作者要 MTL 分支源码或 0.1.8 版 fork。
 3. 直接二进制补丁 0.1.7（不现实：0.1.8 的修复是成块新代码）。
 
-### 2.2 IntelXeFB 0.1.8（合并版已构建，未实机验证）
+### 2.2 IntelXeFB 0.1.8（合并版已安装并实机验证）
 
-- [ ] 试装 `dist/IntelXeFB-0.1.8.kext`（0.1.8 源码 + 440 补丁 + 还原的 `IntelXeCursorPlan.h`）：`sudo sh scripts/install-intelxefb-018.sh`，回滚 `sudo sh scripts/rollback-intelxefb-018.sh`；验证启动、光标、背光、PSR/DC6、VRR。
-- [ ] **VRR stamp 修复**：0.1.8 的 `IntelXeFBVrrVbl.h`（`intelxefb_vrr_stamp`、`vrr_stamp_late`、`vrrinfo`）+ NMXAccel 0.1.8 的 `vrr_txn`。本机 NMXAccel 已是 0.1.8，但 IntelXeFB 0.1.7 没有 `vrr_stamp`，装上合并版才完整。
-- [ ] **pacing**（`IntelXeFBPacing.h`、`intelxefb_pacing`）、**scaler late detach**（`intelxefb_scaler_late_detach`）、**wa_skip**（`intelxefb_wa_skip`）、**gpuscale**（`intelxefb-gpuscale=1`，opt-in）。
+- [x] 试装 `dist/IntelXeFB-0.1.8.kext`（0.1.8 源码 + 440 补丁 + 还原的 `IntelXeCursorPlan.h`）：`sudo sh scripts/install-intelxefb-018.sh`，回滚 `sudo sh scripts/rollback-intelxefb-018.sh`。2026-12-28 12:50 重启后 `kmutil showloaded` 显示 `io.github.yusufklncc.IntelXeFB (0.1.8)` 已加载；2560x1600@120Hz 正常、背光 `mtl-pwm` 正常（sets 1 / restores 1 / errors 0）、PSR=2、DC=2、无 kernel 报错。
+- [x] **VRR stamp 修复**：`debug.intelxefb_vrr_stamp=3`、`vrr_stamp_late=0`、`vrr_vbl=1`、`vrr_lfc=1` 已出现；`debug.intelxefb_pacing` 显示 `source: vblank interrupt, pipe A, period 8333206 ns (120.001 Hz), timestamps locked`。
+- [x] **pacing**（`IntelXeFBPacing.h`、`intelxefb_pacing`）、**scaler late detach**（`intelxefb_scaler_late_detach=0` 默认）、**wa_skip**（`intelxefb_wa_skip=0` 默认）、**gpuscale**（`intelxefb_gpuscale=0` 默认，opt-in `nvram intelxefb-gpuscale=1`）。
 - ➖ 不适用：`edidhpd`（热插拔 EDID 重读，eDP 内屏无热插拔）、第二 pipe（pipe B，单屏）、multi-head NMXAccel（`nmxheads=1`，单屏）、v0.1.9-test1 的 5120×2880 HiDPI backing（4K 面板才需要）。
 
 ### 2.3 用户态 opt-in 开关（0.1.8 已装，未在本机测过）
