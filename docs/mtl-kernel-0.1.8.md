@@ -106,3 +106,16 @@ tile4: live Tile4 backings 0, 0 MB (Flat-CCS 0, 0 MB, knob 1); page-offs Tile4 0
 - 440 的 iGPU surfvram backing 在系统内存里（字符串 `surfvram: surface %u plane %u -> %llu KB of sysmem (%llu MB in backings)`），由 `sys_pool`（clflushopt/movnti 的页池）分配，`sys_flat_ccs` 管 flat CCS（当前全是 linear backing，没有 Tile4/CCS）。
 - blackrion 的差距：`IntelXe.cpp:1190 if (!plat->isDgfx) gSurfVram = 0;`、`xe_core.cpp` 里 `xeSurfAdopt`/import/dirty 对 iGPU 返回 `ENODEV`（`10274`/`10581`/`9931`），`xeSurfAdopt` 用 `vramAllocBo`/`vramClear`/DPA；M1b 明确写了 "VRAM IOSurface creation, import and dirty notification return ENODEV"。
 - 需要做：给 surfvram 加系统内存 backing（`allocSys` 页 + PPGTT 映射 + 清零，替代 `vramAllocBo`/`vramClear`），`xeSurfCopy` 走 CPU/GPU 拷贝，去掉 iGPU 的 `gSurfVram = 0` 与 `isDgfx` 门，`INTELXE_CAP_SURFACE_VRAM` 对 iGPU 返回 `gSurfVram`；NMXAccel 侧 `nmxSurfVram` 的 vidmem 要接受系统内存 backing。这是 M2/M3 的主要工作量。
+
+## M2/M3 进展：iGPU surfvram（2026-12-28）
+
+已在 blackrion 克隆的 `mtl-uma-surfvram` 分支（commit `3704866`，基于 `mtl-pwm-backlight`）实现 iGPU surfvram，补丁与构建步骤见 [`patches/blackrion-mtl/`](../patches/blackrion-mtl/README.md)。
+
+- `IntelXe.cpp`：MTL 7D55 不再强制 `gSurfVram = 0`。
+- `xe_core.cpp`：`xeSurfAdopt` 在 iGPU 上分配 pinned 系统内存 BO（`allocSys` + `DmaMap`，WC，`placement=1`，跳过 `vramAllocBo`/`vramClear`/`gClearOk`）；`svCopyBo` 在 iGPU 上等 surface fence 后 CPU 拷贝（`md->writeBytes`/`md->readBytes`，linear only）；去掉 `SURFACE_VRAM`/`SURFACE_DIRTY` ioctl 与 `INTELXE_CAP_SURFACE_VRAM`/`_LAYOUT` 的 `isDgfx` 门。
+- `nvrm-accel.cpp`：去掉 `nmxSurfVram`/`nmxSVAdoptPending` 的 `gNmxUMA` 门。
+- `nvmtl_vk.c`：`nvmtl_vk_anv_vram`/`nvmtl_vk_surface_share_on` 不再要求 `!integrated`。
+- 构建：`build.py --only IntelXe --surfvram 2`（把 `IntelXeSurfVramDefault=2` 写进 personality，stage3 boot-args 没有 `intelxe_surfvram=2`）+ `build-intelxe.sh kexts` + 重编 `NVMTLDriver`；bundle 在 `~/.capy/work/build-mtl-bl/bundle`，`xe-mtl.sh check` 通过；IntelXe host 测试全过。
+- **未实机启动**。
+
+**附注**：stage3 时的 Spotlight/mediaanalysisd `MPSLibrary::MPSKey_Compile → MTLReportFailure` SIGABRT 在 440 0.1.7 栈上同样出现（2026-12-28 20:12 Spotlight、20:19 mediaanalysisd，`Espresso::MPSEngine::mps_convolution_kernel::__launch`），不是 blackrion 内核特有，属于 0.1.8 用户态插件/翻译器的独立问题。

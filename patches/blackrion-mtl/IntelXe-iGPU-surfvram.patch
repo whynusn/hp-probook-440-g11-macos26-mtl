@@ -1,0 +1,223 @@
+From 37048661fdfc12f7c0e6f09298d8763df3bce0a5 Mon Sep 17 00:00:00 2001
+From: whynusn <whynu@whynusndeMacBook-Pro.local>
+Date: Mon, 28 Dec 2026 21:02:54 +0800
+Subject: [PATCH] MTL: iGPU surfvram with system-memory backings (M2/M3)
+
+Stage3 on 7D55 ran at ~6 fps because surfvram was off on the integrated
+part: every window surface was uploaded through system memory. 440's 0.1.7
+fork keeps surfvram on MTL with sysmem backings (sys_pool/sys_flat_ccs).
+
+- IntelXe.cpp: keep gSurfVram on MTL 7D55 (was forced 0 on !isDgfx).
+- xe_core.cpp xeSurfAdopt: on iGPU allocate a pinned system BO (allocSys +
+  DmaMap, WC, placement 1) instead of vramAllocBo/vramClear; skip gClearOk.
+- xe_core.cpp svCopyBo: on iGPU copy between bo->sys and the surface pages
+  with the CPU (writeBytes/readBytes) after the surface fences; linear only.
+- xe_core.cpp: drop the isDgfx gates on SURFACE_VRAM/SURFACE_DIRTY ioctls
+  and on INTELXE_CAP_SURFACE_VRAM / _LAYOUT.
+- NMXAccel: allow nmxSurfVram/nmxSVAdoptPending on UMA (gNmxUMA gates).
+- plugin nvmtl_vk.c: allow nvmtl_vk_anv_vram / surface_share_on on iGPU
+  (the kernel capability decides).
+
+Co-authored-by: capy-ai[bot] <230910855+capy-ai[bot]@users.noreply.github.com>
+---
+ kernel/IntelXe/IntelXe.cpp               |  3 +-
+ kernel/IntelXe/xe_core.cpp               | 76 ++++++++++++++++++++----
+ nullmoth/kexts/NVRM/accel/nvrm-accel.cpp |  3 +-
+ nullmoth/plugin/nvmtl_vk.c               |  2 -
+ 4 files changed, 66 insertions(+), 18 deletions(-)
+
+diff --git a/kernel/IntelXe/IntelXe.cpp b/kernel/IntelXe/IntelXe.cpp
+index ee4f84d..ac4fc53 100644
+--- a/kernel/IntelXe/IntelXe.cpp
++++ b/kernel/IntelXe/IntelXe.cpp
+@@ -1187,7 +1187,8 @@ bool IntelXe::start(IOService *provider) {
+ 	// The UM queues sit in VRAM here, so has_usm needs a discrete part too.
+ 	if (!plat->hasUsm || !plat->isDgfx) gUsm = 0;
+ 	if (!xePlatformSlpcMinPrimary(plat)) gSlpcMin = 0;
+-	if (!plat->isDgfx) gSurfVram = 0;
++	// MTL (7D55) keeps surfvram on the integrated part: the backings live in system memory (xeSurfAdopt)
++	if (!plat->isDgfx && !(plat->platform == XE_METEORLAKE && plat->graphicsVerx100 == 1270)) gSurfVram = 0;
+ 	if (plat->maxGtPerTile < 2) gVideoWanted = 0;
+ 	pci->retain();
+ 	gDev = this;
+diff --git a/kernel/IntelXe/xe_core.cpp b/kernel/IntelXe/xe_core.cpp
+index e5bb44d..6c7324e 100644
+--- a/kernel/IntelXe/xe_core.cpp
++++ b/kernel/IntelXe/xe_core.cpp
+@@ -10271,9 +10271,10 @@ static void svPutLocked(SurfVram *e, XeBo **drop) {   // gSVLock: the last refer
+ }
+ // NMXAccel -> IntelXe: the entry of (sid, plane), made if absent (pinned VRAM, cleared); one reference for the caller.
+ int xeSurfAdopt(IntelXeSurfAdopt *a) {
+-	if (!gXePlat || !gXePlat->isDgfx) return ENODEV;
++	if (!gXePlat) return ENODEV;
++	const bool dgfx = gXePlat->isDgfx;
+ 	if (!a || a->version != INTELXE_SV_KABI_VERSION || !a->sid || !a->size || !svInit()) return EINVAL;
+-	if (!gDev || !gDev->up || !gClearOk) { gSVQ.adoptNoDev++; svEv('X', a->sid, (uint32_t)(a->size >> 10), ENXIO, 0, 0, "no device"); return ENXIO; }
++	if (!gDev || !gDev->up || (dgfx && !gClearOk)) { gSVQ.adoptNoDev++; svEv('X', a->sid, (uint32_t)(a->size >> 10), ENXIO, 0, 0, "no device"); return ENXIO; }
+ 	IOLockLock(gSVLock);
+ 	for (SurfVram *e = gSV; e; e = e->next)
+ 		if (e->sid == a->sid && e->plane == a->plane) {
+@@ -10295,12 +10296,25 @@ int xeSurfAdopt(IntelXeSurfAdopt *a) {
+ 	auto *e = static_cast<SurfVram *>(IOMallocZero(sizeof(SurfVram)));
+ 	int err = (bo && e) ? 0 : ENOMEM;
+ 	if (!err) {
+-		bo->size = size; bo->refs = 1; bo->noComp = true; bo->noMove = true; bo->pins = 1; bo->placement = 2;
++		bo->size = size; bo->refs = 1; bo->noComp = true; bo->noMove = true; bo->pins = 1; bo->placement = dgfx ? 2 : 1;
+ 		bo->caching = DRM_XE_GEM_CPU_CACHING_WC;
+-		if (!vramAllocBo(bo, size, false, true) && !vramAllocBo(bo, size, false, false)) err = ENOSPC;
+-		else if (bo->vram && !bo->hi) { vramFree(bo); bo->vram = false; err = ENOSPC; }   // never in the CPU window
++		if (dgfx) {
++			if (!vramAllocBo(bo, size, false, true) && !vramAllocBo(bo, size, false, false)) err = ENOSPC;
++			else if (bo->vram && !bo->hi) { vramFree(bo); bo->vram = false; err = ENOSPC; }   // never in the CPU window
++		} else {
++			// integrated: the backing is system memory (the GPU reaches it through the client's VM bindings)
++			bo->sys = gDev->allocSys(size, false);
++			if (!bo->sys) err = ENOMEM;
++			else {
++				const bool wc = xeSystemBoWC(gXePlat, bo->caching == DRM_XE_GEM_CPU_CACHING_WC);
++				if (wc) flushRange(bo->sys->getBytesNoCopy(), size);
++				OSAddAtomic64((SInt64)size, const_cast<SInt64 *>(&gSysUsed));
++				if (!bo->dma.map(bo->sys)) err = ENOMEM;
++				else if (!wc) flushRange(bo->sys->getBytesNoCopy(), size);
++			}
++		}
+ 	}
+-	if (!err && (err = vramClear(bo)) == 0)   // a backing never shows another process's old VRAM
++	if (!err && dgfx && (err = vramClear(bo)) == 0)   // a backing never shows another process's old VRAM
+ 		err = waitUntil(nullptr, (int64_t)(nowNs() + 2000000000ull), kWaitKernel, [&] { return fenceSignaled(bo->clear); });
+ 	IOLockLock(gSVLock);
+ 	if (err) {
+@@ -10308,7 +10322,11 @@ int xeSurfAdopt(IntelXeSurfAdopt *a) {
+ 		gSVSt.refused++;
+ 		if (err != ENOMEM && err != ENOSPC) gSVQ.adoptClearFail++;
+ 		IOLockUnlock(gSVLock);
+-		if (bo) { if (bo->vram) vramFree(bo); IOFree(bo, sizeof(*bo)); }
++		if (bo) {
++			if (bo->vram) vramFree(bo);
++			if (bo->sys) { OSAddAtomic64(-(SInt64)size, const_cast<SInt64 *>(&gSysUsed)); bo->dma.unmap(); OSSafeReleaseNULL(bo->sys); }
++			IOFree(bo, sizeof(*bo));
++		}
+ 		if (e) IOFree(e, sizeof(*e));
+ 		return err;
+ 	}
+@@ -10326,8 +10344,11 @@ int xeSurfAdopt(IntelXeSurfAdopt *a) {
+ 	IOLockUnlock(gSVLock);
+ 	svEv('A', e->sid, (uint32_t)(size >> 10), e->big, gSVGen, e->cpid, e->cname);
+ 	a->entry = e; a->bytes = size; a->cookie = e->cookie;
+-	say("surfvram: surface %u plane %u -> %llu KB of VRAM at DPA 0x%llx%s (%llu MB in %s)\n", a->sid, a->plane, size >> 10,
+-		bo->dpa, bo->contig ? " (one run)" : "", gSVBytes >> 20, "backings");
++	if (dgfx)
++		say("surfvram: surface %u plane %u -> %llu KB of VRAM at DPA 0x%llx%s (%llu MB in %s)\n", a->sid, a->plane, size >> 10,
++			bo->dpa, bo->contig ? " (one run)" : "", gSVBytes >> 20, "backings");
++	else
++		say("surfvram: surface %u plane %u -> %llu KB of sysmem (%llu MB in backings)\n", a->sid, a->plane, size >> 10, gSVBytes >> 20);
+ 	return 0;
+ }
+ static bool svKnown(const void *entry) {   // gSVLock
+@@ -10390,8 +10411,38 @@ static uint32_t svBlockCopy(uint32_t *cmd, const SvLayout &l, bool toSys, uint64
+ }
+ static int svCopyBo(XeBo *bo, uint32_t sid, IOMemoryDescriptor *md, uint64_t reqLen, bool toSys, uint32_t timeoutMs, uint64_t *usec,
+ 	const SvLayout *layout = nullptr, bool compSrc = false) {
+-	if (!gMigQ || !gMigVm) { gSVQ.copyNoMig++; return ENXIO; }
+ 	const bool tiled = layout && layout->modifier == I915_FORMAT_MOD_4_TILED;
++	if (gXePlat && !gXePlat->isDgfx) {
++		// integrated: the backing is system memory (bo->sys) and so are the surface's pages: a CPU copy
++		if (tiled) return EOPNOTSUPP;
++		if (!bo->sys) return ENXIO;
++		const uint64_t t0 = nowNs();
++		uint64_t len = reqLen & ~0xfffull;
++		if (len > md->getLength()) len = md->getLength() & ~0xfffull;
++		if (len > bo->size) len = bo->size;
++		const int64_t deadline = (int64_t)(t0 + (uint64_t)(timeoutMs ? timeoutMs : 2000) * 1000000ull);
++		SurfFence f[kSurfFences];
++		const uint32_t nf = sid ? surfCollect(sid, toSys ? kUsageWrite : kUsageRead, f) : 0;
++		int err = waitUntil(nullptr, deadline, kWaitSurface, [&] {
++			for (uint32_t i = 0; i < nf; i++) if (!surfSignaled(f[i])) return false;
++			return true;
++		});
++		if (err == ETIME) { gSVSt.copyTimeouts++; err = ETIMEDOUT; }
++		IOLockLock(gSVCopyLock);
++		if (!err && len) {
++			void *sys = bo->sys->getBytesNoCopy();
++			if (!sys) err = ENXIO;
++			else {
++				if (xeSystemBoWC(gXePlat, bo->caching == DRM_XE_GEM_CPU_CACHING_WC)) flushRange(sys, len);
++				if (toSys) err = md->writeBytes(0, sys, len) == len ? 0 : EIO;
++				else err = md->readBytes(0, sys, len) == len ? 0 : EIO;
++			}
++		}
++		IOLockUnlock(gSVCopyLock);
++		*usec = (nowNs() - t0) / 1000;
++		return err;
++	}
++	if (!gMigQ || !gMigVm) { gSVQ.copyNoMig++; return ENXIO; }
+ 	if (tiled) {   // the pages hold the linear image: linear_pitch x height bytes of them
+ 		const uint64_t need = (uint64_t)layout->linPitch * layout->height;
+ 		if (need > md->getLength()) return EINVAL;
+@@ -11205,7 +11256,6 @@ int xeIoctl(XeClientState *c, uint32_t request, uint64_t arg) {
+ 	if ((request & IOC_IN) && getUser(arg, buf, len)) return EFAULT;
+ 	if (request == DRM_IOCTL_INTELXE_SURFACE_VRAM || request == DRM_IOCTL_INTELXE_SURFACE_VRAM2 ||
+ 		request == DRM_IOCTL_INTELXE_SURFACE_DIRTY) {   // no client lock: see surfVramIoctl
+-		if (!gXePlat->isDgfx) return ENODEV;
+ 		int err = gDev->up ? surfVramIoctl(c, request, buf) : ENXIO;
+ 		if (!err && (request & IOC_OUT) && putUser(arg, buf, len)) err = EFAULT;
+ 		return err;
+@@ -11632,12 +11682,12 @@ static int xeIoctlLocked(XeClientState *c, uint32_t request, uint8_t *buf) {
+ 			auto *g = reinterpret_cast<drm_get_cap *>(buf);
+ 			g->value = g->capability == DRM_CAP_SYNCOBJ || g->capability == DRM_CAP_SYNCOBJ_TIMELINE ||
+ 				g->capability == INTELXE_CAP_SURFACE_FENCES;
+-			if (g->capability == INTELXE_CAP_SURFACE_VRAM) g->value = gXePlat->isDgfx && gSurfVram > 0 ? (uint64_t)gSurfVram : 0;
++			if (g->capability == INTELXE_CAP_SURFACE_VRAM) g->value = gSurfVram > 0 ? (uint64_t)gSurfVram : 0;
+ 			// WindowServer reads tiled backings (SURFACE_VRAM2). A plain read: this runs under the client lock, which
+ 			// gClientsLock comes before (lock order), and the answer is a hint taken again at each swapchain.
+ 			if (g->capability == INTELXE_CAP_STATUS_PAGE) g->value = kStatusPageType;
+ 			if (g->capability == INTELXE_CAP_SURFACE_VRAM_LAYOUT)
+-				g->value = gXePlat->isDgfx && gSurfVram >= 2 && *static_cast<XeClientState *volatile *>(&gSVLayoutReader) != nullptr;
++				g->value = gSurfVram >= 2 && *static_cast<XeClientState *volatile *>(&gSVLayoutReader) != nullptr;
+ 			// rb7t: object fds, only while debug.intelxe.fds is 1 (0: as before, the caps read 0 and the ioctls ENOTTY)
+ 			if (g->capability == INTELXE_CAP_FD_OBJECTS) g->value = gFds ? 1 : 0;
+ 			if (g->capability == DRM_CAP_PRIME) g->value = gFds ? DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT : 0;
+diff --git a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+index 8265f23..f7de4cc 100644
+--- a/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
++++ b/nullmoth/kexts/NVRM/accel/nvrm-accel.cpp
+@@ -2991,7 +2991,7 @@ static void nmxSvHotForget(void *entry)
+ static IOReturn nmxIntelXeCall(const char *fn, void *p1);
+ static int nmxSVAdoptPending(NVVidMemory *vm)
+ {
+-    if (gNmxUMA || !gNmxSVPend.sid) return 0;
++    if (!gNmxSVPend.sid) return 0;
+     const unsigned long long want = *(const volatile unsigned long long *)((const unsigned char *)vm + 0x40);
+     IntelXeSurfAdopt a; bzero(&a, sizeof a);
+     a.version = INTELXE_SV_KABI_VERSION; a.sid = gNmxSVPend.sid; a.plane = gNmxSVPend.plane;
+@@ -3066,7 +3066,6 @@ static void *nmxSVRoot()
+ // "nmxSurfVram" / "nmxSurfDirty" (IntelXe.kext's SURFACE_VRAM / SURFACE_DIRTY ioctls, called without any IntelXe lock)
+ static IOReturn nmxSurfVram(NMXSurfVramReq *p, bool dirty)
+ {
+-    if (gNmxUMA) return kIOReturnUnsupported;
+     if (!p || p->version != INTELXE_SV_KABI_VERSION) return kIOReturnBadArgument;
+     p->entry = nullptr; p->status = NMX_SV_OFF;
+     NVAccel *a = NVAccel::gAccel;
+diff --git a/nullmoth/plugin/nvmtl_vk.c b/nullmoth/plugin/nvmtl_vk.c
+index 35aabf8..a18d2d1 100644
+--- a/nullmoth/plugin/nvmtl_vk.c
++++ b/nullmoth/plugin/nvmtl_vk.c
+@@ -2729,7 +2729,6 @@ static int nvmtl_gpu_headless(void)
+ uint32_t g_anv_level;
+ int nvmtl_vk_anv_vram(void)
+ {
+-    if (!nvmtl_use_vram(g_integrated)) return 0;
+     static int prereq = -1, on, said = -1;
+     static uint64_t next;
+     static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+@@ -2764,7 +2763,6 @@ int nvmtl_vk_anv_vram(void)
+ }
+ int nvmtl_vk_surface_share_on(void)
+ {
+-    if (!nvmtl_use_vram(g_integrated)) return 0;
+     static int on = -1;
+     static const char *e;
+     if (on < 0) {
+-- 
+2.50.1 (Apple Git-155)
+
