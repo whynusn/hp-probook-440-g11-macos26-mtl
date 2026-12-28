@@ -1,0 +1,1184 @@
+From 94fd895d819ed6fca1e85ed70cd66917dfd6f851 Mon Sep 17 00:00:00 2001
+From: whynusn <whynu@whynusndeMacBook-Pro.local>
+Date: Mon, 28 Dec 2026 20:33:50 +0800
+Subject: [PATCH] IntelXeFB: MTL PWM backlight (ported from the HP ProBook 440
+ G11 0.1.8 merge)
+
+Port the 440 merged IntelXeFB backlight into the MTL bring-up tree:
+- IntelXeBacklight.h: xebl::Plan/ProbeInput with kModeMtlPwm (BXT_BLC_PWM_CTL
+  0xC8250/0xC8350), Intel HDR nits and VESA AUX modes, gamma 2.2 curve.
+- IntelXeFB.cpp: IntelXeBacklightHandler (brightness + linear-brightness +
+  usable-linear-brightness), blInit/blWriteHwLocked/blAttachHandler/
+  blDetachHandler/blRestoreLocked/blSetUiLevel/blSetLinearLevel/blInfo,
+  debug.intelxefb_bl/blinfo/bl_gamma sysctls, blank/resume/start/stop hooks.
+- tests/mtl_display_test.cpp: cover the xebl plan/conversion API.
+
+Co-authored-by: capy-ai[bot] <230910855+capy-ai[bot]@users.noreply.github.com>
+---
+ kernel/IntelXeFB/IntelXeBacklight.h         | 406 ++++++++++++----
+ kernel/IntelXeFB/IntelXeFB.cpp              | 509 ++++++++++++++++----
+ kernel/IntelXeFB/tests/mtl_display_test.cpp | 103 ++--
+ 3 files changed, 789 insertions(+), 229 deletions(-)
+
+diff --git a/kernel/IntelXeFB/IntelXeBacklight.h b/kernel/IntelXeFB/IntelXeBacklight.h
+index 2ad195a..aab10b8 100644
+--- a/kernel/IntelXeFB/IntelXeBacklight.h
++++ b/kernel/IntelXeFB/IntelXeBacklight.h
+@@ -1,99 +1,343 @@
+ // SPDX-License-Identifier: MIT
++// Pure-C++ eDP AUX backlight protocol planning & conversion for IntelXeFB (Lunar Lake Display 20.00 / Xe2_LPD).
++// Header-only and IOKit-free so every protocol detection, IEEE-754 binary16 DisplayID luminance parse, and
++// perceptual/linear brightness conversion is unit-tested on the host (tests/backlight_test.cpp).
++//
++// Supports two AUX protocols (matching Linux drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c):
++//   1. Intel eDP HDR TCON AUX Nits (DPCD 0x340..0x344, 0x354..0x355) — used by Lunar Lake OLED panels
++//      (e.g. EDO EE00QBA62.A: cap1=0x57 bit4=NITS_CAP, ctrl=0x10 AUX_ENABLE, 0x354/0x355 = 507 nits).
++//   2. Standard VESA eDP 1.2–1.4b AUX Backlight (DPCD 0x701..0x702, 0x720..0x724) — fallback for non-HDR eDP panels.
++//
++// Zero floating-point / SSE instructions (100% kernel-safe integer arithmetic).
+ #pragma once
++#include <stddef.h>
+ #include <stdint.h>
+ 
+-namespace intelxebl {
+-// x^2.2 = x*x*fifth_root(x), Q20. No floating point in the kernel.
+-inline uint32_t level(uint32_t slider, uint32_t maximum) {
+-	if (!slider) return 0;
+-	if (slider >= 1024) return maximum;
+-	uint64_t x = slider << 10, lo = 0, hi = 1 << 20;
+-	while (lo + 1 < hi) {
+-		uint64_t m = (lo + hi) / 2, square = m * m >> 20;
+-		if (((square * square >> 20) * m >> 20) <= x) lo = m;
+-		else hi = m;
+-	}
+-	const uint32_t floor = (maximum + 19) / 20;
+-	return floor + (uint32_t)((((x * x >> 20) * lo >> 20) * (maximum - floor) + (1 << 19)) >> 20);
+-}
+-inline uint32_t slider(uint32_t raw, uint32_t maximum) {
+-	if (!raw) return 0;
+-	if (raw >= maximum) return 1024;
+-	uint32_t l = 1, h = 1024;
+-	while (l < h) {
+-		uint32_t m = (l + h) / 2;
+-		if (level(m, maximum) < raw) l = m + 1;
+-		else h = m;
++namespace xebl {
++
++// DPCD addresses
++constexpr uint32_t kDpcdIntelHdrCap0      = 0x340;
++constexpr uint32_t kDpcdIntelHdrCap1      = 0x341;
++constexpr uint32_t kDpcdIntelHdrCap2      = 0x342;
++constexpr uint32_t kDpcdIntelHdrCtrl      = 0x344;
++constexpr uint32_t kDpcdIntelNitsLsb      = 0x354;   // 2-byte little-endian nits (0x354 LSB, 0x355 MSB)
++
++constexpr uint8_t  kIntelCap1Nits         = 1u << 4; // INTEL_EDP_HDR_TCON_BRIGHTNESS_NITS_CAP
++constexpr uint8_t  kIntelCtrlAuxEnable    = 1u << 4; // INTEL_EDP_HDR_TCON_BRIGHTNESS_AUX_ENABLE
++
++constexpr uint32_t kDpcdEdpCap1           = 0x701;
++constexpr uint32_t kDpcdEdpBlCap          = 0x702;
++constexpr uint32_t kDpcdEdpDispCtrl       = 0x720;
++constexpr uint32_t kDpcdEdpBlModeSet      = 0x721;
++constexpr uint32_t kDpcdEdpBlMsb          = 0x722;
++constexpr uint32_t kDpcdEdpBlLsb          = 0x723;
++constexpr uint32_t kDpcdEdpPwmBitCount    = 0x724;
++
++constexpr uint8_t  kEdpCap1TconBl         = 1u << 0; // DP_EDP_TCON_BACKLIGHT_ADJUSTMENT_CAP
++constexpr uint8_t  kEdpBlCapAuxSet        = 1u << 1; // DP_EDP_BACKLIGHT_BRIGHTNESS_AUX_SET_CAP
++constexpr uint8_t  kEdpBlCap16Bit         = 1u << 2; // DP_EDP_BACKLIGHT_BRIGHTNESS_BYTE_COUNT (1 = 16-bit)
++constexpr uint8_t  kEdpDispCtrlBlEnable   = 1u << 0; // DP_EDP_BACKLIGHT_ENABLE
++constexpr uint8_t  kEdpBlModeMask         = 0x03u;
++constexpr uint8_t  kEdpBlModeDpcd         = 0x02u;   // DP_EDP_BACKLIGHT_CONTROL_MODE_DPCD
++
++constexpr uint32_t kUiMax                 = 1024u;   // macOS IODisplayParameters "brightness" range [0, 1024]
++constexpr uint32_t kLinMax                = 65536u;  // macOS IODisplayParameters "linear-brightness" 16.16 range [0, 65536]
++
++enum Mode : uint8_t {
++	kModeNone         = 0,
++	kModeIntelHdrNits = 1,
++	kModeVesaAux      = 2,
++	kModeMtlPwm       = 3,
++};
++
++struct ProbeInput {
++	bool isLnl;
++	bool hasAux;
++	uint8_t intelCap0;
++	uint8_t intelCap1;
++	uint8_t intelCap2;
++	uint8_t intelCtrl;
++	uint16_t intelBootNits;
++	uint8_t edpCap1;
++	uint8_t edpBlCap;
++	uint8_t edpPwmBits;
++	uint16_t vesaBootRaw;
++	uint16_t edidMinNits;   // 0 if unknown
++	uint16_t edidMaxNits;   // 0 if unknown
++	bool hasMtlPwm;
++	uint8_t pwmIdx;         // 0 or 1 (BXT_BLC_PWM_CTL(idx))
++	uint32_t pwmCtl;
++	uint32_t pwmFreq;
++	uint32_t pwmDuty;
++};
++
++struct Plan {
++	Mode mode;
++	uint32_t hwMin;         // minimum non-zero hardware level (e.g. 10 nits, 1 for VESA, or freq/100 for PWM)
++	uint32_t hwMax;         // maximum hardware level (e.g. 507 nits, 0xFFFF/0xFF for VESA, or pwmFreq)
++	uint32_t hwCur;         // initial hardware level (0..hwMax)
++	uint8_t vesaBytes;      // 1 or 2 (VESA mode only)
++	uint8_t vesaShift;      // left shift if pwmBits < 8*vesaBytes (VESA mode only)
++	uint8_t pwmIdx;         // 0 or 1 (MTL PWM mode only)
++	bool pwmInverted;       // true if BXT_BLC_PWM_POLARITY (bit 29) is set
++};
++
++// Pure-integer IEEE-754 binary16 (half-precision float) -> rounded uint16_t (clamped to [0, 65535]).
++// Used to decode DisplayID 2.0 Display Parameters Data Block (tag 0x21) luminance values without FPU/SSE.
++static inline uint16_t f16ToU16(uint16_t h)
++{
++	if (h & 0x8000u) return 0;   // negative -> 0
++	const uint32_t exp = (h >> 10) & 0x1Fu;
++	const uint32_t mant = h & 0x03FFu;
++	if (exp == 0 || exp == 31u) return 0;   // zero / subnormal (< 6e-5) / inf / NaN
++	const int32_t shift = (int32_t)exp - 25;   // value = (1024 + mant) * 2^(exp - 15 - 10)
++	const uint32_t sig = 1024u + mant;
++	if (shift >= 0) {
++		if (shift >= 16) return 65535u;
++		const uint32_t v = sig << shift;
++		return v > 65535u ? 65535u : (uint16_t)v;
+ 	}
+-	return l;
++	const uint32_t rshift = (uint32_t)(-shift);
++	if (rshift >= 31u) return 0;
++	return (uint16_t)(sig >> rshift);   // floor: 507.5 nits -> 507 (matches GOP 0x01fb, never exceeds rated max)
+ }
+ 
+-// CTA-861 HDR Static Metadata block. Desired content peak = 50 * 2^(code/32).
+-inline uint32_t peakNits(const uint8_t *edid, uint32_t size) {
+-	for (uint32_t off = 128; off + 128 <= size; off += 128) {
+-		const uint8_t *e = edid + off;
+-		if (e[0] != 2 || e[2] > 127) continue;
+-		for (unsigned i = 4; i < e[2]; ) {
+-			unsigned n = e[i] & 31;
+-			if (i + n >= e[2]) break;
+-			if ((e[i] >> 5) == 7 && n >= 4 && e[i + 1] == 6 && e[i + 4]) {
+-				uint64_t q = 50u << 16;
+-				for (unsigned k = 0; k < e[i + 4]; ++k) q = (q * 66971 + 32768) >> 16;
+-				return (uint32_t)((q + 32768) >> 16);
++// Parse DisplayID 2.0 Display Parameters Data Block (tag 0x21, len >= 27) from EDID extension blocks.
++// Extracts max luminance (full-frame, bytes 21..22) and min luminance (bytes 25..26).
++static inline bool parseDisplayIdLuminance(const uint8_t *edid, uint32_t edidLen, uint16_t *minNits, uint16_t *maxNits)
++{
++	if (!edid || edidLen < 256u || !minNits || !maxNits) return false;
++	*minNits = 0;
++	*maxNits = 0;
++	for (uint32_t blk = 1; (blk + 1u) * 128u <= edidLen; blk++) {
++		const uint8_t *ext = edid + blk * 128u;
++		if (ext[0] != 0x70u) continue;   // DisplayID extension tag
++		const uint8_t ver = ext[1];
++		if ((ver & 0xF0u) != 0x20u) continue;   // DisplayID 2.x
++		uint32_t sectionLen = ext[2];
++		if (sectionLen > 121u) sectionLen = 121u;
++		uint32_t pos = 5u;
++		const uint32_t end = 5u + sectionLen;
++		while (pos + 3u <= end) {
++			const uint8_t tag = ext[pos];
++			const uint8_t dlen = ext[pos + 2u];
++			if (pos + 3u + dlen > end) break;
++			if (tag == 0x21u && dlen >= 27u) {
++				const uint8_t *d = ext + pos + 3u;
++				const uint16_t rawMax = (uint16_t)((uint32_t)d[21] | ((uint32_t)d[22] << 8));
++				const uint16_t rawMin = (uint16_t)((uint32_t)d[25] | ((uint32_t)d[26] << 8));
++				const uint16_t mx = f16ToU16(rawMax);
++				const uint16_t mn = f16ToU16(rawMin);
++				if (mx >= 50u && mx <= 10000u) {
++					*maxNits = mx;
++					*minNits = (mn > 0 && mn < mx) ? mn : 10u;
++					return true;
++				}
+ 			}
+-			i += n + 1;
++			pos += 3u + dlen;
+ 		}
+ 	}
+-	return 0;
++	return false;
+ }
+ 
+-// intel_dp_aux_backlight.c and drm_dp.h. Mode is a read-modify-write,
+-// distinct from VESA display control (0x720). Leave panel power to firmware.
+-struct Panel {
+-	uint32_t maximum = 0, raw = 0;
+-	bool active = false;
+-	bool intel = false, wide = false;
+-	template<class Aux> bool probe(Aux aux, uint32_t nits = 0) {
+-		*this = {};
+-		uint8_t cap[4] = {}, b[2] = {}, mode;
+-		if (aux(0x340, cap, 4, false) && cap[0] && cap[0] != 255 && (cap[1] & 16) && (cap[2] & 1) &&
+-		    aux(0x344, &mode, 1, false) && aux(0x354, b, 2, false)) {
+-			intel = true;
+-			raw = b[0] + 256u * b[1];
+-			maximum = nits ? nits : 400;
+-			active = (mode & 16) != 0 && raw != 0;
+-			if (!active) raw = maximum;
+-			else if (raw > maximum) maximum = raw;
+-			return true;
++static inline Plan computePlan(const ProbeInput &in)
++{
++	Plan p = {};
++	if (!in.isLnl) return p;
++
++	if (in.hasAux) {
++		// Priority 1: Intel eDP HDR TCON AUX Nits protocol (0x340..0x355).
++		if ((in.intelCap1 & kIntelCap1Nits) && ((in.intelCtrl & kIntelCtrlAuxEnable) || (in.intelCap2 & 0x01u))) {
++			p.mode = kModeIntelHdrNits;
++			uint16_t mx = in.edidMaxNits;
++			if (mx < 50u || mx > 4000u) mx = (in.intelBootNits >= 50u && in.intelBootNits <= 4000u) ? in.intelBootNits : 400u;
++			if (in.intelBootNits > mx && in.intelBootNits <= 4000u) mx = in.intelBootNits;
++			uint16_t mn = (in.edidMinNits >= 1u && in.edidMinNits < mx / 2u) ? in.edidMinNits : 10u;
++			if (mn >= mx) mn = 1u;
++			p.hwMin = mn;
++			p.hwMax = mx;
++			p.hwCur = (in.intelBootNits > 0 && in.intelBootNits <= mx) ? in.intelBootNits : mx;
++			return p;
+ 		}
+-		if (!aux(0x700, cap, 3, false) || cap[0] > 5 || !(cap[1] & 1) || !(cap[2] & 2) ||
+-		    !aux(0x721, &mode, 1, false)) return false;
+-		wide = cap[2] & 4;
+-		uint8_t bits = 0;
+-		if (wide) {
+-			if (!aux(0x724, &bits, 1, false)) return false;
+-			bits &= 31;
+-			if (!bits || bits > 16) return false;
++
++		// Priority 2: Standard VESA eDP AUX backlight (0x720..0x724).
++		if ((in.edpCap1 & kEdpCap1TconBl) && (in.edpBlCap & kEdpBlCapAuxSet)) {
++			p.mode = kModeVesaAux;
++			const bool is16 = (in.edpBlCap & kEdpBlCap16Bit) != 0;
++			p.vesaBytes = is16 ? 2u : 1u;
++			uint8_t bits = in.edpPwmBits;
++			const uint8_t maxBits = is16 ? 16u : 8u;
++			if (bits == 0 || bits > maxBits) bits = maxBits;
++			p.vesaShift = (uint8_t)(maxBits - bits);
++			p.hwMax = (1u << bits) - 1u;
++			p.hwMin = (p.hwMax >= 100u) ? (p.hwMax / 100u) : 1u;
++			uint32_t cur = (uint32_t)(in.vesaBootRaw >> p.vesaShift);
++			if (cur > p.hwMax) cur = p.hwMax;
++			p.hwCur = cur ? cur : p.hwMax;
++			return p;
+ 		}
+-		if (!aux(0x722, b, wide ? 2 : 1, false)) return false;
+-		raw = wide ? b[0] * 256u + b[1] : b[0];
+-		maximum = wide ? (1u << bits) - 1 : 255;
+-		active = (mode & 3) == 2 && raw != 0;
+-		if (!active) raw = maximum;
+-		else if (raw > maximum) { maximum = 0; active = false; return false; }
+-		return true;
+ 	}
+-	template<class Aux> bool write(Aux aux, uint32_t value) {
+-		if (!maximum || value > maximum) return false;
+-		uint8_t mode, low = (uint8_t)value, high = (uint8_t)(value >> 8);
+-		uint32_t reg = intel ? 0x344 : 0x721;
+-		if (!aux(reg, &mode, 1, false)) return false;
+-		uint8_t next = intel ? mode | 16 : (mode & ~3) | 2;
+-		uint8_t data[4] = {intel || !wide ? low : high, intel ? high : low, 0, 0};
+-		if (!aux(intel ? 0x354 : 0x722, data, intel ? 4 : wide ? 2 : 1, true)) return false;
+-		if (next != mode && !aux(reg, &next, 1, true)) return false;
+-		active = true;
+-		return true;
++
++	// Priority 3: Meteor Lake South Display PWM backlight (BXT_BLC_PWM_CTL/FREQ/DUTY 0xC8250/0xC8350).
++	if (in.hasMtlPwm && (in.pwmCtl & (1u << 31)) && in.pwmFreq > 0u) {
++		p.mode = kModeMtlPwm;
++		p.pwmIdx = in.pwmIdx;
++		p.pwmInverted = (in.pwmCtl & (1u << 29)) != 0u;
++		p.hwMax = in.pwmFreq;
++		p.hwMin = (p.hwMax >= 100u) ? (p.hwMax / 100u) : 1u;
++		uint32_t rawDuty = in.pwmDuty > p.hwMax ? p.hwMax : in.pwmDuty;
++		uint32_t cur = p.pwmInverted ? (p.hwMax - rawDuty) : rawDuty;
++		p.hwCur = cur ? cur : p.hwMax;
++		return p;
+ 	}
++
++	return p;
++}
++
++// Pure-integer perceptual gamma 2.2 LUT: round((i / 64.0)^2.2 * 65536) for i in [0..64].
++// macOS 26 CoreDisplay drives built-in non-Apple panels by sending uniform 16-step values
++// (multiples of 4096 = 65536/16) to "linear-brightness". Applying x^2.2 in integer math
++// gives perceptually uniform steps on OLED panels (11 -> 15 -> ... -> 118 -> ... -> 507 nits)
++// while keeping the panel strictly inside its EDID-rated [hwMin, hwMax] range.
++static constexpr uint32_t kGamma22Lut[65] = {
++	    0u,     7u,    32u,    78u,   147u,   240u,   359u,   504u,
++	  676u,   875u,  1104u,  1361u,  1648u,  1966u,  2314u,  2693u,
++	 3104u,  3547u,  4022u,  4530u,  5072u,  5646u,  6255u,  6897u,
++	 7574u,  8286u,  9033u,  9815u, 10632u, 11486u, 12375u, 13301u,
++	14263u, 15262u, 16298u, 17371u, 18482u, 19630u, 20817u, 22041u,
++	23303u, 24604u, 25944u, 27322u, 28740u, 30196u, 31692u, 33228u,
++	34803u, 36418u, 38073u, 39768u, 41504u, 43280u, 45097u, 46955u,
++	48854u, 50794u, 52775u, 54797u, 56861u, 58967u, 61115u, 63304u,
++	65536u,
+ };
++
++// Map perceptual slider x in [0..kLinMax] -> linear fraction y in [0..kLinMax] via x^2.2.
++static inline uint32_t gamma22Forward(uint32_t x)
++{
++	if (x == 0) return 0;
++	if (x >= kLinMax) return kLinMax;
++	const uint32_t idx = x >> 10;       // 0..63 (each bucket = 1024)
++	const uint32_t rem = x & 1023u;
++	const uint32_t y0 = kGamma22Lut[idx];
++	const uint32_t y1 = kGamma22Lut[idx + 1u];
++	return y0 + ((y1 - y0) * rem + 512u) / 1024u;
+ }
++
++// Inverse of gamma22Forward: linear fraction y in [0..kLinMax] -> perceptual x in [0..kLinMax].
++static inline uint32_t gamma22Inverse(uint32_t y)
++{
++	if (y == 0) return 0;
++	if (y >= kLinMax) return kLinMax;
++	uint32_t lo = 0, hi = 63u;
++	while (lo < hi) {
++		const uint32_t mid = lo + (hi - lo + 1u) / 2u;
++		if (kGamma22Lut[mid] <= y) lo = mid;
++		else hi = mid - 1u;
++	}
++	const uint32_t y0 = kGamma22Lut[lo];
++	const uint32_t y1 = kGamma22Lut[lo + 1u];
++	const uint32_t dy = y1 - y0;
++	const uint32_t frac = dy ? ((y - y0) * 1024u + dy / 2u) / dy : 0u;
++	const uint32_t x = (lo << 10) + frac;
++	return x > kLinMax ? kLinMax : x;
++}
++
++// Pure linear [0..kLinMax] -> hardware level [0, hwMin..hwMax] (A/B fallback when bl_gamma=0).
++static inline uint32_t linearToHw(const Plan &p, uint32_t lin)
++{
++	if (p.mode == kModeNone || p.hwMax == 0) return 0;
++	if (lin == 0) return 0;
++	if (lin >= kLinMax) return p.hwMax;
++	const uint64_t span = (uint64_t)(p.hwMax - p.hwMin);
++	const uint64_t hw = (uint64_t)p.hwMin + (span * lin + kLinMax / 2u) / kLinMax;
++	return hw > p.hwMax ? p.hwMax : (uint32_t)hw;
++}
++
++// Perceptual gamma-2.2 slider [0..kLinMax] -> hardware level [0, hwMin..hwMax].
++static inline uint32_t perceptualToHw(const Plan &p, uint32_t slider)
++{
++	if (p.mode == kModeNone || p.hwMax == 0) return 0;
++	if (slider == 0) return 0;
++	if (slider >= kLinMax) return p.hwMax;
++	const uint32_t lin = gamma22Forward(slider);
++	const uint64_t span = (uint64_t)(p.hwMax - p.hwMin);
++	const uint64_t hw = (uint64_t)p.hwMin + (span * lin + kLinMax / 2u) / kLinMax;
++	return hw > p.hwMax ? p.hwMax : (uint32_t)hw;
++}
++
++// Perceptual macOS "brightness" slider [0..kUiMax] -> hardware level [0, hwMin..hwMax].
++static inline uint32_t uiToHw(const Plan &p, uint32_t ui)
++{
++	if (p.mode == kModeNone || p.hwMax == 0 || ui == 0) return 0;
++	if (ui >= kUiMax) return p.hwMax;
++	return perceptualToHw(p, ui << 6);
++}
++
++static inline uint32_t hwToLinear(const Plan &p, uint32_t hw)
++{
++	if (p.mode == kModeNone || p.hwMax == 0 || hw == 0) return 0;
++	if (hw >= p.hwMax) return kLinMax;
++	if (hw <= p.hwMin) return 1u;
++	const uint64_t span = (uint64_t)(p.hwMax - p.hwMin);
++	uint32_t lin = (uint32_t)(((uint64_t)(hw - p.hwMin) * kLinMax + span / 2u) / span);
++	if (lin == 0) lin = 1u;
++	if (lin > kLinMax) lin = kLinMax;
++	return lin;
++}
++
++static inline uint32_t hwToPerceptual(const Plan &p, uint32_t hw)
++{
++	if (p.mode == kModeNone || p.hwMax == 0 || hw == 0) return 0;
++	if (hw >= p.hwMax) return kLinMax;
++	if (hw <= p.hwMin) return 1u;
++	uint32_t x = gamma22Inverse(hwToLinear(p, hw));
++	if (x == 0) x = 1u;
++	if (x > kLinMax) x = kLinMax;
++	return x;
++}
++
++static inline uint32_t hwToUi(const Plan &p, uint32_t hw)
++{
++	if (p.mode == kModeNone || p.hwMax == 0 || hw == 0) return 0;
++	if (hw >= p.hwMax) return kUiMax;
++	if (hw <= p.hwMin) return 1u;
++	uint32_t ui = (hwToPerceptual(p, hw) + 32u) >> 6;
++	if (ui == 0) ui = 1u;
++	if (ui > kUiMax) ui = kUiMax;
++	return ui;
++}
++
++// Encode hardware level into the 2-byte DPCD payload (little-endian for Intel HDR nits, big-endian for VESA AUX).
++static inline uint32_t encodePayload(const Plan &p, uint32_t hw, uint8_t out[2])
++{
++	if (p.mode == kModeIntelHdrNits) {
++		out[0] = (uint8_t)(hw & 0xFFu);
++		out[1] = (uint8_t)((hw >> 8) & 0xFFu);
++		return 2u;
++	}
++	if (p.mode == kModeVesaAux) {
++		const uint16_t raw = (uint16_t)(hw << p.vesaShift);
++		if (p.vesaBytes == 2u) {
++			out[0] = (uint8_t)((raw >> 8) & 0xFFu);
++			out[1] = (uint8_t)(raw & 0xFFu);
++			return 2u;
++		}
++		out[0] = (uint8_t)(raw & 0xFFu);
++		out[1] = 0;
++		return 1u;
++	}
++	out[0] = out[1] = 0;
++	return 0;
++}
++
++static inline const char *modeName(Mode m)
++{
++	switch (m) {
++	case kModeIntelHdrNits: return "intel-hdr-nits";
++	case kModeVesaAux:      return "vesa-aux";
++	case kModeMtlPwm:       return "mtl-pwm";
++	default:                return "none";
++	}
++}
++
++}   // namespace xebl
+diff --git a/kernel/IntelXeFB/IntelXeFB.cpp b/kernel/IntelXeFB/IntelXeFB.cpp
+index 930c82a..a672439 100644
+--- a/kernel/IntelXeFB/IntelXeFB.cpp
++++ b/kernel/IntelXeFB/IntelXeFB.cpp
+@@ -370,91 +370,43 @@ IOPMPowerState kPowerStates[3] = {
+ 
+ class IntelXeFramebufferPipe;   // the second display pipe's framebuffer (below)
+ 
+-// IODisplay discovers handlers attached to the framebuffer. The native
+-// brightness key is longer than the four-character connection selector.
+-class IntelXePanelParameters : public IODisplayParameterHandler {
+-	OSDeclareDefaultStructors(IntelXePanelParameters)
+-public:
+-	IOFramebuffer *fb = nullptr;
+-	IOLock *lock = nullptr;
+-	bool init(OSDictionary *dict = nullptr) override {
+-		if (!IODisplayParameterHandler::init(dict)) return false;
+-		lock = IOLockAlloc();
+-		return lock != nullptr;
+-	}
+-	void free() override {
+-		if (lock) IOLockFree(lock);
+-		IODisplayParameterHandler::free();
+-	}
+-	void detachFb() {
+-		IOLockLock(lock);
+-		fb = nullptr;
+-		IOLockUnlock(lock);
+-	}
+-	bool setDisplay(IODisplay *display) override {
+-		if (!display) return true;
+-		uintptr_t value = 0;
+-		IOLockLock(lock);
+-		bool got = fb && fb->getAttributeForConnection(0, 'bklt', &value) == kIOReturnSuccess;
+-		IOLockUnlock(lock);
+-		if (!got) return false;
+-		OSObject *old = display->copyProperty(kIODisplayParametersKey);
+-		auto *dict = OSDynamicCast(OSDictionary, old);
+-		auto *params = dict ? OSDictionary::withDictionary(dict) : OSDictionary::withCapacity(1);
+-		OSSafeReleaseNULL(old);
+-		const OSSymbol *key = OSSymbol::withCString(kIODisplayBrightnessKey);
+-		bool ok = params && key && IODisplay::addParameter(params, key, 0, 1024) &&
+-		          IODisplay::setParameter(params, key, (SInt32)value);
+-		if (ok) display->setProperty(kIODisplayParametersKey, params);
+-		OSSafeReleaseNULL(key);
+-		OSSafeReleaseNULL(params);
+-		return ok;
+-	}
+-	bool doIntegerSet(OSDictionary *, const OSSymbol *name, UInt32 value) override {
+-		IOLockLock(lock);
+-		bool ok = fb && name && name->isEqualTo(kIODisplayBrightnessKey) &&
+-		       fb->setAttributeForConnection(0, 'bklt', value) == kIOReturnSuccess;
+-		IOLockUnlock(lock);
+-		return ok;
+-	}
+-	bool doDataSet(const OSSymbol *, OSData *) override { return false; }
+-	bool doUpdate() override { return true; }
+-};
+-OSDefineMetaClassAndStructors(IntelXePanelParameters, IODisplayParameterHandler)
+-
+ class IntelXeFramebuffer : public IOFramebuffer {
+ 	OSDeclareDefaultStructors(IntelXeFramebuffer)
+ 	IOPCIDevice *fPCI = nullptr;
+ 	bool fUma = false;
+ 	IOBufferMemoryDescriptor *fUmaCur = nullptr, *fUmaHome = nullptr;
+-	IntelXePanelParameters *fParameters = nullptr;
+-	intelxebl::Panel fPanel;
+-	uint32_t fBrightness = 0;
+-	bool panelTransfer(bool probe, uint32_t raw) {
+-		if (!fAux || !fUma || !fRegs) return false;
+-		const uint32_t ctl = rd(fAux);
+-		if (ctl == ~0u) return false;
+-		if (!(ctl & AUX_POWER_REQUEST)) { wr(fAux, ctl | AUX_POWER_REQUEST); IODelay(1200); }
+-		auto aux = [this](uint32_t a, uint8_t *b, uint32_t n, bool w) { return !dpcdAt(fAux, a, b, n, w); };
+-		bool ok = probe ? fPanel.probe(aux, intelxebl::peakNits(fEdid, fEdidLen)) : fPanel.write(aux, raw);
+-		if (!(ctl & AUX_POWER_REQUEST)) wr(fAux, rd(fAux) & ~AUX_POWER_REQUEST);
+-		return ok;
+-	}
+-	void panelInit() {
+-		if (!fDispLock || !panelTransfer(true, 0)) return;
+-		fBrightness = intelxebl::slider(fPanel.raw, fPanel.maximum);
+-		fParameters = new IntelXePanelParameters;
+-		if (fParameters) {
+-			fParameters->fb = this;
+-			if (!fParameters->init() || !fParameters->attach(this)) OSSafeReleaseNULL(fParameters);
+-		}
+-	}
+-	void panelStop() {
+-		if (!fParameters) return;
+-		fParameters->detachFb();
+-		fParameters->detach(this);
+-		OSSafeReleaseNULL(fParameters);
+-	}
++	// eDP AUX / MTL PWM backlight (IntelXeBacklight.h). Off via boot-arg -intelxefb_nobl.
++	xebl::Plan fBl = {};
++	uint32_t fBlUi = xebl::kUiMax, fBlLin = xebl::kLinMax;
++	uint32_t fBlHw = 0;
++	uint32_t fBlSets = 0, fBlSkipped = 0, fBlErrors = 0, fBlRestores = 0;
++	uint8_t fBlCap0 = 0, fBlCap1 = 0, fBlCap2 = 0, fBlCtrl = 0;
++	bool fBlAllowed = true, fBlBound = false;
++	struct BlCall { char key[24]; uint32_t val; };
++	BlCall fBlHist[8] = {};
++	uint32_t fBlHistN = 0;
++	IODisplayParameterHandler *fBlHandler = nullptr;
++	bool blWriteHwLocked(uint32_t hw, bool ensureEnable);
++	void blInit();
++	void blAttachHandler();
++	void blDetachHandler();
++	void blRestoreLocked(const char *why);
++	int blDpcd(uint32_t addr, uint8_t *buf, uint32_t len, bool write);
++public:
++	bool blReady() const { return fBl.mode != xebl::kModeNone && fBlAllowed; }
++	uint32_t blUiLevel() const { return fBlUi; }
++	uint32_t blLinearLevel() const { return fBlLin; }
++	void blNoteDisplayBound() { fBlBound = true; }
++	void blNoteCall(const char *k, uint32_t v) {
++		BlCall &e = fBlHist[fBlHistN++ & 7u];
++		strlcpy(e.key, k ? k : "?", sizeof e.key);
++		e.val = v;
++	}
++	bool blSetUiLevel(uint32_t ui);
++	bool blSetLinearLevel(uint32_t lin);
++	void blSyncDisplay() { if (fBlHandler) fBlHandler->doUpdate(); }
++	int blInfo(char *buf, size_t len);
++private:
+ 	bool systemMap(IOBufferMemoryDescriptor *mem = nullptr, uint32_t at = 0, bool install = false) {
+ 		return fIntelXe && fIntelXe->callPlatformFunction("intelxeDisplaySystem", false, mem,
+ 		       (void *)(uintptr_t)at, install ? this : nullptr, nullptr) == kIOReturnSuccess;
+@@ -1037,7 +989,10 @@ private:
+ 		wr(PLANE_SURF(fPipe), rd(PLANE_SURF(fPipe)));
+ 		push(5);
+ 		fBlanked = off;
+-		if (fPanel.maximum && fPanel.active && !fSysSuspended) panelTransfer(false, off ? 0 : fPanel.raw);
++		if (blReady()) {
++			if (off) (void)blWriteHwLocked(0, false);
++			else blRestoreLocked("wake");
++		}
+ 		cursorRefresh();   // hidden while asleep
+ 		if (!off && fGammaOn) loadGammaLocked();   // the table must still be there after the display wakes
+ 		dispUnlock();
+@@ -1523,6 +1478,7 @@ public:
+ 		fVrrModeExt = ext; fVrrModeWants = ext != 0;
+ 		applyVrrLocked("display mode");
+ 		publishTiming();
++		blAttachHandler();
+ 		dispUnlock();
+ 		const uint32_t r16 = (uint32_t)((pclk << 16) / ((uint64_t)fHT * vt));
+ 		FBLOG("mode 0x%x: %ux%u%s, vertical total %u, pixel clock %llu kHz (%u.%02u Hz)%s", (unsigned)mode, w, h,
+@@ -1792,14 +1748,9 @@ public:
+ 		return IOFramebuffer::getAttribute(attribute, value);
+ 	}
+ 	IOReturn setAttributeForConnection(IOIndex idx, IOSelect attribute, uintptr_t value) override {
+-		if (attribute == 'bklt' && fPanel.maximum && !idx) {
+-			if (value > 1024) return kIOReturnBadArgument;
+-			dispLock();
+-			uint32_t raw = intelxebl::level((uint32_t)value, fPanel.maximum);
+-			bool ok = fBlanked || fSysSuspended || panelTransfer(false, raw);
+-			if (ok) { fPanel.active = true; fPanel.raw = raw; fBrightness = (uint32_t)value; }
+-			dispUnlock();
+-			return ok ? kIOReturnSuccess : kIOReturnIOError;
++		if (attribute == 'bklt' && blReady() && !idx) {
++			if (value > xebl::kUiMax) return kIOReturnBadArgument;
++			return blSetUiLevel((uint32_t)value) ? kIOReturnSuccess : kIOReturnIOError;
+ 		}
+ 		switch (attribute) {
+ 		case kConnectionPower: case kConnectionColorModesSupported: case kConnectionColorDepthsSupported:
+@@ -1824,8 +1775,8 @@ public:
+ 		if (!value) return kIOReturnBadArgument;
+ 		switch (attr) {
+ 		case 'bklt':
+-			if (!fPanel.maximum) return kIOReturnUnsupported;
+-			dispLock(); *value = fBrightness; dispUnlock();
++			if (!blReady()) return kIOReturnUnsupported;
++			*value = blUiLevel();
+ 			return kIOReturnSuccess;
+ 		case kConnectionEnable: case kConnectionCheckEnable: *value = 1; return kIOReturnSuccess;
+ 		case kConnectionFlags: *value = fUma ? kIOConnectionBuiltIn : 0; return kIOReturnSuccess;
+@@ -2013,6 +1964,339 @@ public:
+ 
+ OSDefineMetaClassAndStructors(IntelXeFramebuffer, IOFramebuffer)
+ 
++// macOS IODisplayParameterHandler for eDP AUX / MTL PWM brightness (System Settings, Control Center, F1/F2).
++static uint32_t gBlGamma = 1;   // 1 = perceptual x^2.2 curve on linear-brightness, 0 = raw linear
++
++// Wraps IOFramebuffer's default IOFramebufferParameterHandler on IntelXeFramebuffer's "IODisplayParameters" property
++// (preserving rgsc/ggsc/bgsc/vblm) so IODisplay::start() binds it automatically without ACPI PNLF or AppleBacklight.
++class IntelXeBacklightHandler : public IODisplayParameterHandler {
++	OSDeclareDefaultStructors(IntelXeBacklightHandler)
++	IntelXeFramebuffer *fFB = nullptr;
++	IODisplayParameterHandler *fOrig = nullptr;
++	IODisplay *fDisplay = nullptr;
++public:
++	bool initWithFB(IntelXeFramebuffer *fb, IODisplayParameterHandler *orig) {
++		if (!IODisplayParameterHandler::init()) return false;
++		fFB = fb;
++		if (orig) { orig->retain(); fOrig = orig; }
++		return true;
++	}
++	IODisplayParameterHandler *origHandler() const { return fOrig; }
++	void detachFB() { fFB = nullptr; fDisplay = nullptr; OSSafeReleaseNULL(fOrig); }
++	void free() override { OSSafeReleaseNULL(fOrig); IODisplayParameterHandler::free(); }
++	// Expose "brightness" [0..1024] + "linear-brightness" [0..65536] + "usable-linear-brightness" [0..65536].
++	// CoreDisplay on macOS 26 requires linear-brightness for built-in panels (kIOConnectionBuiltIn) and uses
++	// 16.16 fixed-point [0..65536]. Never expose *-probe or let usable-linear-brightness clobber hardware brightness.
++	void writeBlKeysMutable(OSDictionary *dict) {
++		const SInt32 uiMax  = (SInt32)xebl::kUiMax;
++		const SInt32 linMax = (SInt32)xebl::kLinMax;
++		const SInt32 curUi  = (SInt32)fFB->blUiLevel();
++		const SInt32 curLin = (SInt32)fFB->blLinearLevel();
++		IODisplay::addParameter(dict, gIODisplayBrightnessKey, 0, uiMax);
++		IODisplay::setParameter(dict, gIODisplayBrightnessKey, curUi);
++		IODisplay::addParameter(dict, gIODisplayLinearBrightnessKey, 0, linMax);
++		IODisplay::setParameter(dict, gIODisplayLinearBrightnessKey, curLin);
++		IODisplay::addParameter(dict, gIODisplayUsableLinearBrightnessKey, 0, linMax);
++		IODisplay::setParameter(dict, gIODisplayUsableLinearBrightnessKey, linMax);
++	}
++	bool publishParams(IODisplay *display) {
++		if (!display || !fFB || !fFB->blReady()) return false;
++		OSObject *cur = display->copyProperty(gIODisplayParametersKey);
++		OSDictionary *oldDict = OSDynamicCast(OSDictionary, cur);
++		OSDictionary *newDict = oldDict ? OSDynamicCast(OSDictionary, oldDict->copyCollection())
++		                                : OSDictionary::withCapacity(8);
++		OSSafeReleaseNULL(cur);
++		if (!newDict) return false;
++		writeBlKeysMutable(newDict);
++		display->setProperty(gIODisplayParametersKey, newDict);
++		newDict->release();
++		return true;
++	}
++	bool setDisplay(IODisplay *display) override {
++		if (!display) return false;
++		bool origOk = fOrig ? fOrig->setDisplay(display) : false;
++		if (!fFB || !fFB->blReady()) return origOk;
++		if (!publishParams(display)) return origOk;
++		fDisplay = display;
++		fFB->blNoteDisplayBound();
++		FBLOG("backlight: bound to %s, ui=%u/%u linear=%u/%u",
++		      display->getMetaClass()->getClassName(), fFB->blUiLevel(), xebl::kUiMax,
++		      fFB->blLinearLevel(), xebl::kLinMax);
++		return true;
++	}
++	bool doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value) override {
++		if (!paramName) return false;
++		if (fFB && fFB->blReady()) {
++			const char *kn = paramName->getCStringNoCopy();
++			fFB->blNoteCall(kn, (uint32_t)value);
++			bool handled = false;
++			if (paramName == gIODisplayBrightnessKey) {
++				if (!fFB->blSetUiLevel(value)) return false;
++				handled = true;
++			} else if (paramName == gIODisplayLinearBrightnessKey) {
++				if (!fFB->blSetLinearLevel(value)) return false;
++				handled = true;
++			} else if (paramName == gIODisplayUsableLinearBrightnessKey) {
++				return true;   // ceiling query/update: never overwrite actual brightness
++			} else if (paramName == gIODisplayParametersCommitKey || (kn && !strcmp(kn, "flush"))) {
++				if (fOrig) (void)fOrig->doIntegerSet(params, paramName, value);
++				return true;
++			}
++			if (handled) {
++				if (params && (params->setOptions(0, 0) & OSCollection::kImmutable) == 0) {
++					writeBlKeysMutable(params);
++				}
++				// Always publish a fresh mutable copy to IODisplay's registry property (never mutating an
++				// immutable collection in place, avoiding OSCollection.cpp:70) so Control Center /
++				// DisplayServices immediately observes the updated brightness level.
++				if (fDisplay) (void)publishParams(fDisplay);
++				return true;
++			}
++		}
++		return fOrig ? fOrig->doIntegerSet(params, paramName, value) : false;
++	}
++	bool doDataSet(const OSSymbol *paramName, OSData *value) override {
++		return fOrig ? fOrig->doDataSet(paramName, value) : false;
++	}
++	bool doUpdate(void) override {
++		bool origOk = fOrig ? fOrig->doUpdate() : false;
++		if (!fFB || !fFB->blReady()) return origOk;
++		if (fDisplay) (void)publishParams(fDisplay);
++		return true;
++	}
++};
++OSDefineMetaClassAndStructors(IntelXeBacklightHandler, IODisplayParameterHandler)
++
++int IntelXeFramebuffer::blDpcd(uint32_t addr, uint8_t *buf, uint32_t len, bool write)
++{
++	if (!fAux || !fRegs) return -1;
++	const uint32_t ctl = rd(fAux);
++	if (ctl == ~0u) return -1;
++	const bool power = !(ctl & AUX_POWER_REQUEST);
++	if (power) { wr(fAux, ctl | AUX_POWER_REQUEST); IODelay(1200); }
++	const int r = dpcdAt(fAux, addr, buf, len, write);
++	if (power) wr(fAux, rd(fAux) & ~AUX_POWER_REQUEST);
++	return r;
++}
++
++bool IntelXeFramebuffer::blWriteHwLocked(uint32_t hw, bool ensureEnable)
++{
++	if (!blReady()) return false;
++	if (fBl.mode == xebl::kModeMtlPwm) {
++		if (!fRegs) { fBlErrors++; return false; }
++		const uint32_t base = 0xC8250u + 0x100u * (uint32_t)fBl.pwmIdx;
++		uint32_t val = hw > fBl.hwMax ? fBl.hwMax : hw;
++		if (fBl.pwmInverted) val = fBl.hwMax - val;
++		if (ensureEnable && hw > 0u) {
++			const uint32_t ctl = rd(base);
++			if (!(ctl & (1u << 31))) {
++				wr(base + 4u, fBl.hwMax);
++				wr(base, ctl | (1u << 31));
++			}
++		}
++		wr(base + 8u, val);
++		(void)rd(base + 8u);
++		return true;
++	}
++	if (!fAux) return false;
++	if (fBl.mode == xebl::kModeIntelHdrNits) {
++		if (ensureEnable) {
++			uint8_t ctrl = fBlCtrl;
++			if (blDpcd(xebl::kDpcdIntelHdrCtrl, &ctrl, 1, false) == 0) fBlCtrl = ctrl;
++			if (!(fBlCtrl & xebl::kIntelCtrlAuxEnable)) {
++				uint8_t en = (uint8_t)(fBlCtrl | xebl::kIntelCtrlAuxEnable);
++				if (blDpcd(xebl::kDpcdIntelHdrCtrl, &en, 1, true) != 0) { fBlErrors++; return false; }
++				fBlCtrl = en;
++			}
++		}
++		uint8_t buf[2];
++		const uint32_t n = xebl::encodePayload(fBl, hw, buf);
++		if (!n || blDpcd(xebl::kDpcdIntelNitsLsb, buf, n, true) != 0) { fBlErrors++; return false; }
++		return true;
++	}
++	if (fBl.mode == xebl::kModeVesaAux) {
++		if (ensureEnable) {
++			uint8_t mode = 0;
++			if (blDpcd(xebl::kDpcdEdpBlModeSet, &mode, 1, false) == 0) {
++				if ((mode & xebl::kEdpBlModeMask) != xebl::kEdpBlModeDpcd) {
++					mode = (uint8_t)((mode & ~xebl::kEdpBlModeMask) | xebl::kEdpBlModeDpcd);
++					(void)blDpcd(xebl::kDpcdEdpBlModeSet, &mode, 1, true);
++				}
++			}
++			uint8_t dc = 0;
++			if (blDpcd(xebl::kDpcdEdpDispCtrl, &dc, 1, false) == 0 && !(dc & xebl::kEdpDispCtrlBlEnable)) {
++				dc |= xebl::kEdpDispCtrlBlEnable;
++				(void)blDpcd(xebl::kDpcdEdpDispCtrl, &dc, 1, true);
++			}
++		}
++		uint8_t buf[2];
++		const uint32_t n = xebl::encodePayload(fBl, hw, buf);
++		if (!n || blDpcd(xebl::kDpcdEdpBlMsb, buf, n, true) != 0) { fBlErrors++; return false; }
++		return true;
++	}
++	return false;
++}
++
++void IntelXeFramebuffer::blInit()
++{
++	fBl = {};
++	if (bootArg("-intelxefb_nobl")) {
++		fBlAllowed = false;
++		FBLOG("backlight: off by boot-arg (-intelxefb_nobl)");
++		return;
++	}
++	if (!fUma) return;
++	xebl::ProbeInput in = {};
++	in.isLnl = fUma;
++	in.hasAux = fAux != 0;
++	if (fAux) {
++		uint8_t hdr[5] = {}, nits[2] = {}, edp[2] = {}, vesa[3] = {};
++		if (blDpcd(xebl::kDpcdIntelHdrCap0, hdr, 5, false) == 0) {
++			fBlCap0 = in.intelCap0 = hdr[0];
++			fBlCap1 = in.intelCap1 = hdr[1];
++			fBlCap2 = in.intelCap2 = hdr[2];
++			fBlCtrl = in.intelCtrl = hdr[4];
++		}
++		if (blDpcd(xebl::kDpcdIntelNitsLsb, nits, 2, false) == 0)
++			in.intelBootNits = (uint16_t)((uint32_t)nits[0] | ((uint32_t)nits[1] << 8));
++		if (blDpcd(xebl::kDpcdEdpCap1, edp, 2, false) == 0) {
++			in.edpCap1 = edp[0];
++			in.edpBlCap = edp[1];
++		}
++		if (blDpcd(xebl::kDpcdEdpBlMsb, vesa, 3, false) == 0) {
++			in.vesaBootRaw = (uint16_t)(((uint32_t)vesa[0] << 8) | (uint32_t)vesa[1]);
++			in.edpPwmBits = vesa[2];
++		}
++	}
++	if (fUma && fRegs) {
++		for (uint8_t idx = 0; idx < 2; idx++) {
++			const uint32_t base = 0xC8250u + 0x100u * (uint32_t)idx;
++			const uint32_t ctl = rd(base);
++			const uint32_t freq = rd(base + 4u);
++			const uint32_t duty = rd(base + 8u);
++			if (idx == 0) { in.pwmCtl = ctl; in.pwmFreq = freq; in.pwmDuty = duty; in.pwmIdx = 0; }
++			if ((ctl & (1u << 31)) && freq > 0u) {
++				in.hasMtlPwm = true;
++				in.pwmIdx = idx;
++				in.pwmCtl = ctl;
++				in.pwmFreq = freq;
++				in.pwmDuty = duty;
++				break;
++			}
++		}
++	}
++	(void)xebl::parseDisplayIdLuminance(fEdid, fEdidLen, &in.edidMinNits, &in.edidMaxNits);
++	fBl = xebl::computePlan(in);
++	if (fBl.mode == xebl::kModeNone) {
++		FBLOG("backlight: no supported eDP AUX or PWM backlight (hdr cap1=0x%02x ctrl=0x%02x, edp cap1=0x%02x blcap=0x%02x, pwm ctl=0x%08x freq=0x%x)",
++		      in.intelCap1, in.intelCtrl, in.edpCap1, in.edpBlCap, in.pwmCtl, in.pwmFreq);
++		return;
++	}
++	fBlHw  = fBl.hwCur;
++	fBlLin = gBlGamma ? xebl::hwToPerceptual(fBl, fBlHw) : xebl::hwToLinear(fBl, fBlHw);
++	fBlUi  = xebl::hwToUi(fBl, fBlHw);
++	FBLOG("backlight: %s ready, hw %u..%u (boot %u, edid %u..%u), ui %u/%u (hdr cap1=0x%02x ctrl=0x%02x, pwm[%u] ctl=0x%08x)",
++	      xebl::modeName(fBl.mode), fBl.hwMin, fBl.hwMax, fBlHw, in.edidMinNits, in.edidMaxNits,
++	      fBlUi, xebl::kUiMax, fBlCap1, fBlCtrl, (unsigned)in.pwmIdx, in.pwmCtl);
++}
++
++void IntelXeFramebuffer::blAttachHandler()
++{
++	if (!blReady() || fBlHandler) return;
++	IODisplayParameterHandler *orig = OSDynamicCast(IODisplayParameterHandler, getProperty(gIODisplayParametersKey));
++	auto *h = new IntelXeBacklightHandler;
++	if (!h) return;
++	if (!h->initWithFB(this, orig)) { h->release(); return; }
++	h->setProperty(kIOMatchCategoryKey, "IODisplayParameters");
++	if (!h->attach(this)) { h->release(); return; }
++	if (!h->start(this)) { h->detach(this); h->release(); return; }
++	fBlHandler = h;
++	setProperty(gIODisplayParametersKey, h);
++	h->registerService();
++	FBLOG("backlight: installed IODisplayParameters handler (wrapping %s)",
++	      orig ? orig->getMetaClass()->getClassName() : "none");
++}
++
++void IntelXeFramebuffer::blDetachHandler()
++{
++	if (!fBlHandler) return;
++	auto *h = static_cast<IntelXeBacklightHandler *>(fBlHandler);
++	fBlHandler = nullptr;
++	if (IODisplayParameterHandler *orig = h->origHandler()) setProperty(gIODisplayParametersKey, orig);
++	else removeProperty(gIODisplayParametersKey);
++	h->detachFB();
++	h->terminate();
++	h->detach(this);
++	h->release();
++}
++
++void IntelXeFramebuffer::blRestoreLocked(const char *why)
++{
++	if (!blReady()) return;
++	if (blWriteHwLocked(fBlHw, true)) fBlRestores++;
++	else FBLOG("backlight: restore failed on %s (hw=%u)", why, fBlHw);
++}
++
++bool IntelXeFramebuffer::blSetUiLevel(uint32_t ui)
++{
++	if (!blReady()) return false;
++	if (ui > xebl::kUiMax) ui = xebl::kUiMax;
++	const uint32_t lin = (ui >= xebl::kUiMax) ? xebl::kLinMax : (ui << 6);
++	const uint32_t hw = gBlGamma ? xebl::perceptualToHw(fBl, lin) : xebl::linearToHw(fBl, lin);
++	bool ok = true;
++	dispLock();
++	const uint32_t prevHw = fBlHw;
++	fBlUi = ui;
++	fBlLin = lin;
++	fBlHw = hw;
++	if (!fBlanked) {
++		if (hw == prevHw) fBlSkipped++;
++		else { ok = blWriteHwLocked(hw, false); if (ok) fBlSets++; }
++	}
++	dispUnlock();
++	return ok;
++}
++
++bool IntelXeFramebuffer::blSetLinearLevel(uint32_t lin)
++{
++	if (!blReady()) return false;
++	if (lin > xebl::kLinMax) lin = xebl::kLinMax;
++	const uint32_t hw = gBlGamma ? xebl::perceptualToHw(fBl, lin) : xebl::linearToHw(fBl, lin);
++	bool ok = true;
++	dispLock();
++	const uint32_t prevHw = fBlHw;
++	fBlLin = lin;
++	fBlHw = hw;
++	fBlUi = (lin == 0) ? 0u : ((lin >= xebl::kLinMax) ? xebl::kUiMax : ((lin + 32u) >> 6));
++	if (lin > 0 && fBlUi == 0) fBlUi = 1u;
++	if (!fBlanked) {
++		if (hw == prevHw) fBlSkipped++;
++		else { ok = blWriteHwLocked(hw, false); if (ok) fBlSets++; }
++	}
++	dispUnlock();
++	return ok;
++}
++
++int IntelXeFramebuffer::blInfo(char *buf, size_t len)
++{
++	int n = snprintf(buf, len,
++		"mode %s, allowed %d, bound %d, gamma %u, hw %u (%u..%u), ui %u/%u, linear %u/%u | "
++		"hdr cap0 0x%02x cap1 0x%02x cap2 0x%02x ctrl 0x%02x | sets %u (skip %u), restores %u, errors %u | hist",
++		xebl::modeName(fBl.mode), fBlAllowed ? 1 : 0, fBlBound ? 1 : 0, gBlGamma ? 1u : 0u,
++		fBlHw, fBl.hwMin, fBl.hwMax, fBlUi, xebl::kUiMax, fBlLin, xebl::kLinMax,
++		fBlCap0, fBlCap1, fBlCap2, fBlCtrl, fBlSets, fBlSkipped, fBlRestores, fBlErrors);
++	if (n < 0) n = 0;
++	const uint32_t cnt = fBlHistN < 8u ? fBlHistN : 8u;
++	const uint32_t start = fBlHistN - cnt;
++	for (uint32_t i = 0; i < cnt && (size_t)n + 36 < len; i++) {
++		const BlCall &e = fBlHist[(start + i) & 7u];
++		const int m = snprintf(buf + n, len - (size_t)n, " %s=%u", e.key, e.val);
++		if (m > 0) n += m;
++	}
++	if ((size_t)n + 2 < len) { buf[n++] = '\n'; buf[n] = 0; }
++	return n;
++}
++
+ // debug.intelxefb_thumb: a 320x180 XRGB downsample of what the pipe is scanning out, read through the framebuffer's own
+ // CPU mapping, so the panel can be checked from a remote shell (screencapture shows WindowServer's view, not the panel).
+ static IntelXeFramebuffer *gThumbFB;
+@@ -2041,6 +2325,14 @@ static uint32_t gDpcdAddr = 0;
+ static int intelxefb_dpcd SYSCTL_HANDLER_ARGS;
+ SYSCTL_PROC(_debug, OID_AUTO, intelxefb_dpcd, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_dpcd, "I",
+             "write: DPCD address to read (or 0x40000000|addr<<8|byte to write); read: the byte, -1 on AUX failure");
++static int intelxefb_bl SYSCTL_HANDLER_ARGS;
++SYSCTL_PROC(_debug, OID_AUTO, intelxefb_bl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_bl, "I",
++            "backlight: write a UI brightness level 0..1024; read the current level");
++static int intelxefb_blinfo SYSCTL_HANDLER_ARGS;
++SYSCTL_PROC(_debug, OID_AUTO, intelxefb_blinfo, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_blinfo, "A",
++            "backlight: mode, hardware range, UI/linear levels and call history");
++SYSCTL_UINT(_debug, OID_AUTO, intelxefb_bl_gamma, CTLFLAG_RW | CTLFLAG_LOCKED, &gBlGamma, 0,
++            "backlight curve: 1 = perceptual x^2.2 (default), 0 = raw linear");
+ SYSCTL_PROC(_debug, OID_AUTO, intelxefb_peek, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_peek, "IU",
+             "write: MMIO offset to read; read: the register at that offset");
+ 
+@@ -4231,7 +4523,7 @@ void IntelXeFramebuffer::resumeDisplay()
+ 		fCurWm = false; fCurCtl = ~0u;
+ 	}
+ 	applyVrrLocked("resume");
+-	if (fPanel.maximum && fPanel.active && !fBlanked) panelTransfer(false, fPanel.raw);
++	if (blReady() && !fBlanked) blRestoreLocked("resume");
+ 	fSysSuspended = false;
+ 	dispUnlock();
+ 	cursorPark(false);
+@@ -4649,10 +4941,10 @@ bool IntelXeFramebuffer::start(IOService *provider)
+ 	fHpdImrLock = IOSimpleLockAlloc();
+ 	fFlipLock = IOSimpleLockAlloc();
+ 	nanoseconds_to_absolutetime(100000000ull, &fPend100ms);
+-	if (fUma) panelInit();
++	if (fUma) blInit();
+ 	if ((fUma && (!fDispLock || !fFlipLock)) || !IOFramebuffer::start(provider)) {
+ 		if (fUma) {
+-			panelStop();
++			blDetachHandler();
+ 			OSSafeReleaseNULL(fCurMap);
+ 			systemFree(fUmaCur, kCurGgtt);
+ 			if (fCurSrc) { IOFree(fCurSrc, kCurBytes); fCurSrc = nullptr; }
+@@ -4679,6 +4971,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
+ 	// nullmoth's NVRMTiming layout: tag, pixel clock, h visible/sync start/sync end/total, the same vertically, refresh
+ 	// in mHz, h and v sync positive. Sync polarity: TRANS_DDI_FUNC_CTL bits 16 (h) and 17 (v), Linux TRANS_DDI_PHSYNC/PVSYNC.
+ 	publishTiming();
++	blAttachHandler();
+ 	static const uint8_t kVga[4] = { 0x00, 0x00, 0x03, 0x00 };
+ 	if (OSData *cc = OSData::withBytes(kVga, sizeof kVga)) { fPCI->setProperty("class-code", cc); cc->release(); }
+ 	setProperty("IntelXeFBPipe", (unsigned long long)fPipe, 32);
+@@ -4730,6 +5023,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
+ 	sysctl_register_oid(&sysctl__debug_intelxefb_cropxy); sysctl_register_oid(&sysctl__debug_intelxefb_crop);
+ 	sysctl_register_oid(&sysctl__debug_intelxefb_link); sysctl_register_oid(&sysctl__debug_intelxefb_linklog);
+ 	sysctl_register_oid(&sysctl__debug_intelxefb_poke); sysctl_register_oid(&sysctl__debug_intelxefb_dpcd);
++	sysctl_register_oid(&sysctl__debug_intelxefb_bl); sysctl_register_oid(&sysctl__debug_intelxefb_blinfo); sysctl_register_oid(&sysctl__debug_intelxefb_bl_gamma);
+ 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_vbl);
+ 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
+ 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
+@@ -4834,6 +5128,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
+ 		sysctl_unregister_oid(&sysctl__debug_intelxefb_cropxy); sysctl_unregister_oid(&sysctl__debug_intelxefb_crop);
+ 		sysctl_unregister_oid(&sysctl__debug_intelxefb_link); sysctl_unregister_oid(&sysctl__debug_intelxefb_linklog);
+ 		sysctl_unregister_oid(&sysctl__debug_intelxefb_poke); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpcd);
++		sysctl_unregister_oid(&sysctl__debug_intelxefb_bl); sysctl_unregister_oid(&sysctl__debug_intelxefb_blinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_bl_gamma);
+ 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_vbl);
+ 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
+ 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
+@@ -4852,7 +5147,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
+ 	if (fVblTimer) { thread_call_cancel(fVblTimer); while (!thread_call_free(fVblTimer)) { thread_call_cancel(fVblTimer); IOSleep(5); } fVblTimer = nullptr; }
+ 	if (fReplug) { thread_call_cancel(fReplug); while (!thread_call_free(fReplug)) { thread_call_cancel(fReplug); IOSleep(5); } fReplug = nullptr; }
+ 	if (fEdidLock) { IOLockLock(fEdidLock); IOLockUnlock(fEdidLock); IOLockFree(fEdidLock); fEdidLock = nullptr; }
+-	panelStop();
++	blDetachHandler();
+ 	dispLock();
+ 	OSSafeReleaseNULL(fSurfMap); OSSafeReleaseNULL(fMMIO); fRegs = nullptr;
+ 	dispUnlock();
+@@ -6517,3 +6812,27 @@ static int intelxefb_irq SYSCTL_HANDLER_ARGS
+ 	if (v != 0 && v != 1) return EINVAL;
+ 	return gThumbFB->irqSet(v);
+ }
++
++static int intelxefb_bl SYSCTL_HANDLER_ARGS
++{
++	if (!rootOnly()) return EPERM;
++	if (!gThumbFB) return ENODEV;
++	if (!gThumbFB->blReady()) return ENOTSUP;
++	int v = (int)gThumbFB->blUiLevel();
++	int err = sysctl_handle_int(oidp, &v, 0, req);
++	if (err || !req->newptr) return err;
++	if (v < 0 || v > (int)xebl::kUiMax) return EINVAL;
++	if (!gThumbFB->blSetUiLevel((uint32_t)v)) return EIO;
++	gThumbFB->blSyncDisplay();
++	return 0;
++}
++
++static int intelxefb_blinfo SYSCTL_HANDLER_ARGS
++{
++	if (!rootOnly()) return EPERM;
++	if (!gThumbFB) return ENODEV;
++	char b[512];
++	int n = gThumbFB->blInfo(b, sizeof b);
++	if (n < 0) n = 0; if (n > (int)sizeof b - 1) n = (int)sizeof b - 1;
++	return SYSCTL_OUT(req, b, (size_t)n + 1);
++}
+diff --git a/kernel/IntelXeFB/tests/mtl_display_test.cpp b/kernel/IntelXeFB/tests/mtl_display_test.cpp
+index 54f86f0..445648e 100644
+--- a/kernel/IntelXeFB/tests/mtl_display_test.cpp
++++ b/kernel/IntelXeFB/tests/mtl_display_test.cpp
+@@ -64,60 +64,57 @@ static void edidSize() {
+ }
+ 
+ static void panel() {
+-	using namespace intelxebl;
+-	uint8_t regs[0x730] = {};
+-	unsigned writes = 0, fail = 0;
+-	auto aux = [&](uint32_t addr, uint8_t *b, uint32_t n, bool write) {
+-		assert(addr + n <= sizeof regs);
+-		if (addr == fail) return false;
+-		if (write) { ++writes; memcpy(regs + addr, b, n); }
+-		else memcpy(b, regs + addr, n);
+-		return true;
+-	};
+-	uint8_t edid[256] = {};
+-	edid[128] = 2; edid[130] = 9; edid[132] = 0xe4; edid[133] = 6; edid[136] = 96;
+-	assert(peakNits(edid, 256) == 400 && !peakNits(edid, 128));
+-	edid[130] = 8;
+-	assert(!peakNits(edid, 256));
+-	Panel p;
+-	assert(!p.probe(aux) && !p.write(aux, 1) && !writes);
+-	regs[0x340] = 2;
+-	assert(!p.probe(aux));
+-	regs[0x341] = 16;
+-	regs[0x342] = 1;
+-	regs[0x344] = 0x81;
+-	assert(p.probe(aux, 600) && p.intel && !p.active && p.raw == p.maximum && !writes);
+-	assert(p.write(aux, 261) && p.active && writes == 2 && regs[0x344] == 0x91);
+-	writes = 0;
+-	regs[0x357] = 123;
+-	assert(p.probe(aux, 600) && p.intel && p.active && p.raw == 261 && p.maximum == 600 && !writes);
+-	assert(p.write(aux, 513) && regs[0x354] == 1 && regs[0x355] == 2 && !regs[0x357]);
+-	assert(regs[0x344] == 0x91 && writes == 1 && !p.write(aux, 601));
+-	regs[0x700] = 3; regs[0x701] = 1; regs[0x702] = 6;
+-	regs[0x720] = 0xa1; regs[0x721] = 0x44;
+-	regs[0x724] = 12;
+-	fail = 0x354;
+-	writes = 0;
+-	assert(p.probe(aux) && !p.intel && !p.active && p.raw == p.maximum && !writes);
+-	assert(p.write(aux, 785) && p.active && writes == 2 && regs[0x721] == 0x46);
+-	assert(p.probe(aux) && !p.intel && p.maximum == 4095 && p.raw == 785);
+-	assert(p.write(aux, 0xabc) && regs[0x722] == 10 && regs[0x723] == 0xbc);
+-	assert(regs[0x720] == 0xa1 && regs[0x721] == 0x46);
+-	regs[0x702] = 2;
+-	assert(p.probe(aux) && p.maximum == 255 && p.write(aux, 0) && !regs[0x722] && regs[0x723] == 0xbc);
+-	writes = 0;
+-	assert(p.probe(aux) && !p.active && p.raw == 255 && !writes);
+-	regs[0x701] = 0;
+-	assert(!p.probe(aux) && !p.maximum);
+-	for (unsigned max : {255u, 400u, 4095u, 65535u}) {
+-		assert(!level(0, max) && !slider(0, max) && level(1024, max) == max);
+-		for (unsigned i = 1; i <= 1024; i++) {
+-			unsigned v = level(i, max);
+-			assert(v >= level(i - 1, max) && v * 20 >= max && v <= max);
+-			assert(level(slider(v, max), max) == v);
+-			assert(fabs(v - max * (0.05 + 0.95 * pow(i / 1024., 2.2))) < 1.6);
+-		}
++	using namespace xebl;
++	// MTL PWM: BXT_BLC_PWM_CTL bit 31 enable, FREQ 192000, DUTY 27458 (as on the ProBook 440 G11)
++	ProbeInput in = {};
++	in.isLnl = true;
++	in.hasMtlPwm = true;
++	in.pwmCtl = 0x80000000u;
++	in.pwmFreq = 192000;
++	in.pwmDuty = 27458;
++	Plan p = computePlan(in);
++	assert(p.mode == kModeMtlPwm && p.hwMax == 192000 && p.hwMin == 1920 && p.hwCur == 27458 && !p.pwmInverted);
++	assert(!strcmp(modeName(p.mode), "mtl-pwm"));
++	assert(linearToHw(p, 0) == 0 && linearToHw(p, kLinMax) == 192000);
++	assert(perceptualToHw(p, 0) == 0 && perceptualToHw(p, kLinMax) == 192000);
++	for (uint32_t ui = 1; ui <= kUiMax; ui++) {
++		const uint32_t hw = perceptualToHw(p, ui << 6);
++		assert(hw >= p.hwMin && hw <= p.hwMax);
++		assert(hwToUi(p, hw) >= 1 && hwToUi(p, hw) <= kUiMax);
+ 	}
++	assert(hwToUi(p, p.hwMax) == kUiMax && hwToUi(p, 0) == 0);
++	in.pwmCtl |= 1u << 29;
++	Plan inv = computePlan(in);
++	assert(inv.mode == kModeMtlPwm && inv.pwmInverted && inv.hwCur == 192000 - 27458);
++	in.pwmCtl = 0;
++	assert(computePlan(in).mode == kModeNone);
++	in.isLnl = false; in.hasMtlPwm = true; in.pwmCtl = 0x80000000u;
++	assert(computePlan(in).mode == kModeNone);
++	// VESA AUX 16-bit
++	ProbeInput v = {};
++	v.isLnl = true; v.hasAux = true; v.edpCap1 = kEdpCap1TconBl; v.edpBlCap = kEdpBlCapAuxSet | kEdpBlCap16Bit;
++	v.edpPwmBits = 12; v.vesaBootRaw = 0xabc0;
++	Plan vp = computePlan(v);
++	assert(vp.mode == kModeVesaAux && vp.vesaBytes == 2 && vp.vesaShift == 4 && vp.hwMax == 4095 && vp.hwCur == 0xabc);
++	uint8_t buf[2];
++	assert(encodePayload(vp, 0xabc, buf) == 2 && buf[0] == 0xab && buf[1] == 0xc0);
++	// Intel HDR nits
++	ProbeInput h = {};
++	h.isLnl = true; h.hasAux = true; h.intelCap1 = kIntelCap1Nits; h.intelCtrl = kIntelCtrlAuxEnable;
++	h.intelBootNits = 507; h.edidMaxNits = 600; h.edidMinNits = 2;
++	Plan hp = computePlan(h);
++	assert(hp.mode == kModeIntelHdrNits && hp.hwMax == 600 && hp.hwMin == 2 && hp.hwCur == 507);
++	assert(encodePayload(hp, 507, buf) == 2 && buf[0] == 0xfb && buf[1] == 0x01);
++	// DisplayID 2.0 Display Parameters block: 507.5 nits max (0x5fee), 2 nits min (0x4000)
++	uint8_t edid[256] = {};
++	edid[128] = 0x70; edid[129] = 0x20; edid[130] = 30;
++	edid[133] = 0x21; edid[135] = 27;
++	edid[136 + 21] = 0xee; edid[136 + 22] = 0x5f;
++	edid[136 + 25] = 0x00; edid[136 + 26] = 0x40;
++	uint16_t mn = 0, mx = 0;
++	assert(parseDisplayIdLuminance(edid, 256, &mn, &mx) && mx == 507 && mn == 2);
++	assert(!parseDisplayIdLuminance(edid, 128, &mn, &mx));
++	assert(f16ToU16(0x5fee) == 507 && f16ToU16(0x4000) == 2 && f16ToU16(0x8000) == 0 && f16ToU16(0x7c00) == 0);
+ }
+ static void cursorDdb() {
+ 	using intelxeuma::cursorDdbSplit;
+-- 
+2.50.1 (Apple Git-155)
+

@@ -59,6 +59,11 @@
 
 **2026-12-28 stage3 实机尝试 → 已回滚**：用 blackrion 0.1.8 MTL 完整 bundle 装 EFI + `/Library` 后重启，新栈能加载（IntelXe/IntelXeFB/NMXAccel/NMXAGDC 0.1.8），但亮度无法调（blackrion IntelXeFB 只有 DP AUX 背光，本机面板用 MTL PWM）、~6.6 fps（`surfvram=0`，iGPU 拒绝 VRAM IOSurface，surface 全走系统内存上传）、WindowServer 被看门狗杀（40 s 无响应）、Spotlight 在 `MPSLibrary::MPSKey_Compile` SIGABRT 4 次、`debug.intelxe.sensors` 读数异常。已用 `xe-mtl.sh rollback --apply` 回滚并重启验证回到 440 0.1.7 栈（详见 [`docs/mtl-kernel-0.1.8.md`](docs/mtl-kernel-0.1.8.md)）。blackrion 还缺：MTL PWM 背光（M3）、iGPU surfvram/system pool 路径（M2/M3）、MPS 管线编译修复与 SLPC 时钟（M4）。
 
+- [x] **M3 部分：MTL PWM 背光移植**（2026-12-28）：把 440 合并版 `IntelXeFB` 的背光（`xebl` 头 + `IntelXeBacklightHandler` + `bl*` + `debug.intelxefb_bl/blinfo/bl_gamma`）移植进 blackrion `IntelXeFB`，补丁 [`patches/blackrion-mtl/IntelXeFB-mtl-pwm-backlight.patch`](patches/blackrion-mtl/IntelXeFB-mtl-pwm-backlight.patch)。`build.py --only IntelXeFB` 零警告，host 测试全过；未实机启动（等 surfvram 等其余 M2–M4 项）。
+- [ ] **iGPU surfvram / system pool**（M2/M3，~6 fps 根因）：blackrion 在 iGPU 上 `gSurfVram = 0`、`xeSurfAdopt`/import/dirty 返回 ENODEV；440 0.1.7 fork 用 `sys_pool`/`sys_flat_ccs`/`surfvram_ccs` 在系统内存上实现。需要在 blackrion 内核里给 surfvram 加系统内存 backing（`allocSys` + PPGTT 映射 + 同一套 KABI），并让插件走 surfvram 路径。
+- [ ] **MPS 管线编译失败**（M4）：Spotlight `SIGABRT` in `Metal MTLReportFailure → MPSLibrary::MPSKey_Compile → MPSNeuralNetwork`。
+- [ ] **SLPC 时钟/传感器**（M4）：`debug.intelxe.sensors` act 0 MHz / req 200 MHz。
+
 ### 2.2 IntelXeFB 0.1.8（合并版已安装并实机验证）
 
 - [x] 试装 `dist/IntelXeFB-0.1.8.kext`（0.1.8 源码 + 440 补丁 + 还原的 `IntelXeCursorPlan.h`）：`sudo sh scripts/install-intelxefb-018.sh`，回滚 `sudo sh scripts/rollback-intelxefb-018.sh`。2026-12-28 12:50 重启后 `kmutil showloaded` 显示 `io.github.yusufklncc.IntelXeFB (0.1.8)` 已加载；2560x1600@120Hz 正常、背光 `mtl-pwm` 正常（sets 1 / restores 1 / errors 0）、PSR=2、DC=2、无 kernel 报错。

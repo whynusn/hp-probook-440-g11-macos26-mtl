@@ -79,3 +79,13 @@ com.nullmoth.NMXAGDC (0.1.5) BF56AECE-CD20-391A-81A8-44FA86A2D6A5
 `debug.intelxefb_blinfo`: `mode mtl-pwm, allowed 1, bound 1, gamma 1, hw 27458 (1920..192000), ui 411/1024, linear 26312/65536 ... sets 2 (skip 26), restores 0, errors 0`；`dmcinfo` psr=2 dc=2；`pacing` 120.001 Hz；cool 档生效（PL1 15000 / PL2 30000 mW、epp 200、slpc_max 1200、disp_boost 0）；`nvrm610.conf` 保持新配置；`ANV_UFENCE=1`；菜单栏 App 运行、chronod 发布 control descriptor（`kind = com.whynusn.intelxepower.cool`）。
 
 结论：blackrion 0.1.8 MTL 栈仍是 WIP（M2–M4 未完成），日常继续用 440 0.1.7 栈；bundle 保留在 `~/.capy/work/build-mtl`。下一步：把 440 的 MTL PWM 背光移植进 blackrion IntelXeFB（M3 部分）；iGPU 的 surfvram/system pool 路径（M2/M3）；MPS 管线编译失败与 SLPC 时钟（M4）。
+
+## M3 进展：MTL PWM 背光移植（2026-12-28）
+
+已在 blackrion 克隆的 `mtl-pwm-backlight` 分支（commit `94fd895`）把 440 合并版 `IntelXeFB` 的背光实现移植进 blackrion `IntelXeFB`，补丁与说明见 [`patches/blackrion-mtl/`](../patches/blackrion-mtl/README.md)。
+
+- `IntelXeBacklight.h` 换成 440 的 `xebl` 版本（`kModeMtlPwm` + Intel HDR nits + VESA AUX + gamma 2.2）。
+- `IntelXeFB.cpp` 增加 `IntelXeBacklightHandler`、`blInit`/`blWriteHwLocked`/`blAttachHandler`/`blDetachHandler`/`blRestoreLocked`/`blSetUiLevel`/`blSetLinearLevel`/`blInfo`、`debug.intelxefb_bl`/`blinfo`/`bl_gamma`，并接入 `blank`/`resumeDisplay`/`start`/`programMode`/`stop`。
+- 适配：`fIsIgfx`/`fIsMtl` → `fUma`（fork 只匹配 7D55）；新增 `blDpcd()` 按需置 `AUX_POWER_REQUEST` 再调 `dpcdAt`；去掉 440 的 `dmSyncSchedule` 与 LNL 的 `IOSleep(18)`。
+- 构建：`build.py --only IntelXeFB` → `~/.capy/work/build-mtl-bl/IntelXeFB.kext`（420496 字节，零警告）；host 测试 `mtl_display_test`（重写 `panel()` 测 `xebl`）、`pacing_test` 43、`scale_test` 38、`vrrvbl_test` 138、`vrrwindow_test` 400057、`edidhpd_test` 131、`plan_test` 285 全部通过。
+- **未实机启动**：blackrion 栈还缺 iGPU surfvram（~6 fps 根因）、MPS 管线编译修复、SLPC 时钟，单修背光还不能日常用。
