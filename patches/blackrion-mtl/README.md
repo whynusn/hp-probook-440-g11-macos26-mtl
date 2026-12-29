@@ -155,3 +155,42 @@ xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0
 ```
 
 **状态**：已更新进 `~/.capy/work/build-mtl-bl/bundle` 与 `~/.capy/work/ssv-mtl/system-layout`（重新 ad-hoc 签名、重算 SHA256SUMS，`ssv-install.sh --preflight` 0 failure），等 `sudo ssv-install.sh --apply` + 重启验证（重启后看 WindowServer 的 `nvmtl.log` 是否出现 `reused (no import ioctl`，以及 `debug.intelxe.surfvram_stats` 的 imports 速率是否从 ~57/s 掉到个位数）。
+
+## IntelXe-wslowlat.patch（commit `30a6c34`，2026-12-30 凌晨部署生效）
+
+流畅度主攻第一刀：WindowServer 的非媒体队列强制 GuC 低延迟 hint。
+
+**背景**：2026-12-29 深夜的诊断链（jobtime 逐作业计时，2113 个作业）测得 GPU 完成中断延迟：exec→guc 14.2µs、guc→ring 253µs、batch 执行 1.4ms（健康）、批结束→中断送达 **17.2ms（均值，峰值 2.4s）**——正常应 50-200µs。根因：NVMTL 插件有意把系统 UI 排除在 GuC low-latency hint 之外（`nvmtl_guc_hint_env()` 的 `else if (system_ui) { on = 0; why = "the system's interface" }`，2026-11-09 因 GuC MEMORY_CAT_ERROR/GT 复位 3/6 次而加）；`launchctl setenv NVMTL_GUC_LOW_LATENCY=1` 没有到达 WindowServer（LaunchDaemon 已装但无效），hint 无法从用户态补上。
+
+**内容**：
+
+- `kernel/IntelXe/xe_core.cpp`：exec-queue create ioctl 分支（WSprio 先例旁）加 WsLowLat force——WindowServer 的非媒体队列 `props.lowLatency = 1`（不清零插件已设置的）。`gWsLowLat` 默认 1。
+- `kernel/IntelXe/IntelXe.cpp`：sysctl `debug.intelxe.ws_lowlat` 注册 + `start()` 里读开关：`-intelxe_nowslowlat`（关，优先级最高）> 开机参数 `intelxe_wslowlat=0/1` > NVRAM `intelxe-wslowlat=0/1`（后读者赢）。
+- **顺带修复**：`debug.intelxe.ws_prio` 和 `ws_lowlat` 的 SYSCTL_INT 一直只定义、从未进 `sysctl_register_oid()` 列表——本库不用 section 注册，每个 oid 要手写注册行。所以上一版 boot 里 ws_prio 的旋钮根本不存在（功能靠默认值 1 硬生效）。
+- 诊断位：`jobtime_stats` 尾部新增 ->irq handled 直方图（<100µs/<300µs/<1k/<3k/<10k/<33k/rest 七桶）+ force 队列计数（render/copy/compute 分类、media 保留计数，since boot）。
+
+**部署**：驱动核心不在 aux KC（/Library/Extensions 只有 IntelXeFB/NMXAccel/NMXAGDC），是 OC 从 ESP 的 `EFI/OC/Kexts/IntelXe.kext` 注入的（kextstat 的 UUID 证实）。换装脚本 `~/.capy/work/wslowlat-deploy.sh`（自提权，备份→替换→MD5/UUID 校验→弹出）。ESP 挂载点：非 root 被 storagekitd 拒（"uid 501 skipping EFI partition owned by uid 0"），脚本内 `exec sudo bash "$0"`；OC 路径在 `/Volumes/NO NAME/EFI/OC/`（不在卷根）。
+
+**实测（2026-12-30 03:00-03:45 boot，120Hz 面板）**：
+
+- mark（WS 等帧，NMXAccel present 阶段）：**9.4-11.5ms → 5.8-7.8ms**（约降 35-40%），flip 4.3ms，present 全程 ~12ms。
+- ->irq handled：均值 17.2ms → 10.2ms，但直方图呈双峰：65-75% <100µs（健康），4-8% ≥33ms。
+- RC6=0 把 ≥33ms 桶从 8% 砍到 4%（RC6 进出与中断的竞态贡献一半尾巴）。
+- force 计数 render 1/copy 0/compute 0：本版 boot 里 launchctl setenv 的 env 这次到了 WS（插件先把 hint 送进内核），force 只兜底 1 个队列。
+
+**判决后的排除项（都值得记）**：
+
+- 中断不丢：waiter 侧 fallback 唤醒 30895 次里只有 40 次是真丢中断（0.1%），raced 438——等待方健康。
+- ->irq 直方图的大尾巴大部分是 jtCollect 的"最后一次中断归属"测量伪影（gJtIrqTs 是全局单戳，稀疏作业的完成常被下一个无关中断/下一次 vblank 记账），不是真实等待。
+- direct submission（邮箱轮询快路，74k 次）对稀疏提交无效（`direct_idle_us` 提到 10ms 后 mtlat2 稀疏 p99 仍 2.65ms）：它省的是提交侧，而 app 的完成侧本来就不慢；且 `dsSystemUi()` 也把系统 UI 排除在外。
+- 唤醒量化不是成分：`sync_spin_us` 200→2000µs，mark 无变化（7.2→7.8ms，噪声内）。
+- RC6 与 mark 无关：rc6=0 时 mark 7.2ms（反而略高）。
+
+**剩余瓶颈结构（下一轮主攻）**：present 全程 ~12ms > 120Hz 帧预算 8.3ms，所以帧节奏上不去：
+
+1. **mark 7-8ms 的构成**：WS 的 composite 提交是异步的（`nvmtlSubmitAhead 32536/32768`），mark 的等待在 NMXAccel 的 swap 里（`nvSurfWaitReadyDue` 睡在 gSurfPendLock，由插件的 ready mark 唤醒）。frame 的 GPU 工作链（jobtime batch 2-2.6ms，max 40ms）+ 提交/唤醒开销。mark 平均比单 job 往返（~3ms）多 ~4ms——疑似多 part 链或 ready-mark 传播链的额外跳。
+2. **flip 4.3ms** 是 vsync 量化（arm 落在 vblank 之间，均值≈半周期 8.3/2），正常行为，但 mark+flip 合计超预算导致错过 vblank 目标。
+3. **WS 反射缓存 miss 每次 1055.61ms**（`refl cache: miss fixed_frag_lph_cph ... [592 hit, 2 miss]`）——冷缓存着色器编译停顿的来源之一；spvcache/aircache 在预热中。
+4. **纹理重复包装仍在**：`newTextureWithDescriptor:iosurface ... [logged 24576 times]`——LRU 缓存只盖 `_vramOn`（VRAM-backed）纹理，WS 的系统内存 composite 表面每次仍走 import ioctl（CPU 开销在 ahead 提交线程）。
+
+**A/B 未做**：ws_prio=0（关 HIGH 优先级）——影响新建队列，WS 不重建队列，需要重启后才能 A/B；优先级低于 flip/mark 的结构问题。

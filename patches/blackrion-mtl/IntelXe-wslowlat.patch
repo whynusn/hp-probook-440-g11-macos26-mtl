@@ -1,0 +1,191 @@
+From 30a6c34e74cde1b2e4992676547d831a7266beb7 Mon Sep 17 00:00:00 2001
+From: whynusn <whynu@whynusndeMacBook-Pro.local>
+Date: Wed, 30 Dec 2026 03:44:48 +0800
+Subject: [PATCH] IntelXe: WindowServer's non-media queues get the GuC
+ low-latency hint (debug.intelxe.ws_lowlat)
+
+The NVMTL plugin leaves the system's interface out of its own hint
+(nvmtl_guc_hint_env, after MEMORY_CAT_ERROR / GT resets 3/6 times on
+2026-11-09), so SLPC judged the compositor's sparse submits low load.
+jobtime measured the completion interrupt 17.2 ms after a batch ended
+(2113 jobs); the app queues with the hint take 203 us back to back.
+The force runs at exec-queue create, next to the WSprio precedent; a
+queue keeps the property it was created with. Off: debug.intelxe.ws_lowlat
+0, -intelxe_nowslowlat, NVRAM intelxe-wslowlat=0.
+
+Also registers debug.intelxe.ws_prio and ws_lowlat (SYSCTL_INT only, the
+oids were never in sysctl_register_oid's list) and adds the ->irq handled
+histogram plus the per-class force counters to jobtime_stats.
+
+Mark 9.4-11.5 ms -> 5.8-7.8 ms on the 440 G11 (2026-12-30 boot).
+
+Co-authored-by: capy-ai[bot] <230910855+capy-ai[bot]@users.noreply.github.com>
+---
+ kernel/IntelXe/IntelXe.cpp | 17 +++++++++++++++-
+ kernel/IntelXe/IntelXe.h   |  7 +++++++
+ kernel/IntelXe/xe_core.cpp | 40 +++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 62 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/IntelXe/IntelXe.cpp b/kernel/IntelXe/IntelXe.cpp
+index d7e016b..ab2125f 100644
+--- a/kernel/IntelXe/IntelXe.cpp
++++ b/kernel/IntelXe/IntelXe.cpp
+@@ -334,6 +334,7 @@ static int gtResetHandler SYSCTL_HANDLER_ARGS {
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, gt_reset, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, gtResetHandler, "I", "write 1: reset the GT (as a hang would)");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, ctx_policies, CTLFLAG_RW, &gCtxPolicies, 0, "new queues: Linux GuC scheduling policies (1 ms timeslice, 640 ms preemption timeout); 0 = GuC defaults");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, ws_prio, CTLFLAG_RW, &gWsPrio, 0, "new queues of WindowServer: HIGH GuC priority (the composite does not queue behind app frames); a queue keeps the priority it was created with");
++SYSCTL_INT(_debug_intelxe, OID_AUTO, ws_lowlat, CTLFLAG_RW, &gWsLowLat, 0, "new queues of WindowServer: the GuC low-latency hint (SLPC full frequency at submit); -intelxe_nowslowlat / NVRAM intelxe-wslowlat=0 turn it off; a queue keeps the property it was created with");
+ extern int gLrcVram;
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, usm, CTLFLAG_RD, &gUsm, 0, "rb7j: GuC page fault (UM) queues on the primary GT (boot-arg -intelxe_nousm: 0)");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, lrc_vram, CTLFLAG_RW, &gLrcVram, 0, "new exec queues: LRC and ring in VRAM (xe_lrc_init XE_BO_FLAG_VRAM_IF_DGFX); 0 = system memory as before rb7");
+@@ -896,7 +897,7 @@ static int jobTimeHandler SYSCTL_HANDLER_ARGS {
+ }
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, jobtime, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, jobTimeHandler, "I", "1 = time each render-GT job in GPU timestamps (restarts the statistics)");
+ static int jobTimeStatsHandler SYSCTL_HANDLER_ARGS {
+-	char buf[640];
++	char buf[1024];
+ 	const int n = gDev ? xeJobTimeString(buf, sizeof buf, gFwHold) : snprintf(buf, sizeof buf, "no device");
+ 	return SYSCTL_OUT(req, buf, (size_t)(n > 0 && n < (int)sizeof buf - 1 ? n : (int)sizeof buf - 1) + 1);
+ }
+@@ -1141,6 +1142,18 @@ bool IntelXe::start(IOService *provider) {
+ 	int fds = 0;   // rb7t: debug.intelxe.fds at boot (default 0: no object fds, no /dev/intelxeobj). Switched on with the first
+ 	               // client (xeClientCreate): devfs may not take nodes yet this early in the boot (devfs_ready)
+ 	if (intelxeBootArg("IntelXe", "intelxe_fds", &fds, sizeof(fds)) && fds == 1) gFdsBoot = 1;
++	// WsLowLat at boot: on by default (xe_core.cpp gWsLowLat). The off switch (-intelxe_nowslowlat) wins over everything,
++	// then the boot-arg intelxe_wslowlat=0/1, then NVRAM intelxe-wslowlat=0/1 (the last one read wins).
++	if (intelxeBootArg("IntelXe", "-intelxe_nowslowlat", dummy, sizeof(dummy))) gWsLowLat = 0;   // WsLowLat: off wins
++	else {
++		int wsl = 0;
++		if (intelxeBootArg("IntelXe", "intelxe_wslowlat", &wsl, sizeof(wsl))) gWsLowLat = wsl ? 1 : 0;
++		char nv[8];
++		if (guardNvRead("intelxe-wslowlat", nv, sizeof nv)) {
++			if (nv[0] == '0') gWsLowLat = 0;
++			else if (nv[0] == '1') gWsLowLat = 1;
++		}
++	}
+ 	pci = OSDynamicCast(IOPCIDevice, provider);
+ 	if (!pci) return false;
+ 	// Only a supported platform starts (IOPCIMatch lists the ids too); the others are refused with what they lack. An
+@@ -1235,6 +1248,8 @@ bool IntelXe::start(IOService *provider) {
+ 	sysctl_register_oid(&sysctl__debug_intelxe_tlb_inring);   // tlbinring
+ 	sysctl_register_oid(&sysctl__debug_intelxe_hugepages);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_ctx_policies);
++	sysctl_register_oid(&sysctl__debug_intelxe_ws_prio);      // wsprio: SYSCTL_INT only, was never registered
++	sysctl_register_oid(&sysctl__debug_intelxe_ws_lowlat);    // wsll: SYSCTL_INT only, was never registered
+ 	sysctl_register_oid(&sysctl__debug_intelxe_rc_yield);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_lrc_vram);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_usm);
+diff --git a/kernel/IntelXe/IntelXe.h b/kernel/IntelXe/IntelXe.h
+index d9c3a2f..488da13 100644
+--- a/kernel/IntelXe/IntelXe.h
++++ b/kernel/IntelXe/IntelXe.h
+@@ -345,6 +345,10 @@ extern int gGucRc, gRc6Ctl, gFwHold, gMmioAddr, gRangeInval, gHugePages, gCtxPol
+ extern int gVcsSingle;
+ // WSprio: debug.intelxe.ws_prio (xe_core.cpp): WindowServer's non-media queues created at HIGH GuC priority
+ extern int gWsPrio;
++// WsLowLat: debug.intelxe.ws_lowlat (xe_core.cpp): WindowServer's non-media queues get the GuC low-latency hint at
++// create (the NVMTL plugin leaves the system's interface out of its own); off with -intelxe_nowslowlat / NVRAM
++// intelxe-wslowlat=0
++extern int gWsLowLat;
+ extern int gTlbEveryBatch;   // rb7k
+ extern int gTlbOp;           // tlblite: debug.intelxe.tlb_op (A/B test of the PPGTT TLB invalidation mode)
+ extern int gWaSkip;          // waaudit: debug.intelxe.wa_skip (xe_waaudit.h kXeWaSkip*), IntelXe.cpp
+@@ -404,6 +408,9 @@ struct IntelXeStats {
+ 	uint32_t deferJobHeld;
+ 	uint32_t userptrRo;   // rb8c: MAP_USERPTR ranges the task could not write, bound read-only (a GPU write there faults)
+ 	uint32_t lrcFromDefault;   // waaudit: render contexts made from the golden image (debug.intelxe.default_lrc)
++	// WsLowLat: WindowServer queues the force gave the low-latency hint at create, by class, plus the media queues left
++	// alone (since boot; xe_core.cpp exec-queue create, printed with debug.intelxe.jobtime_stats)
++	uint32_t wsllForced, wsllRender, wsllCopy, wsllCompute, wsllMediaKept;
+ };
+ extern IntelXeStats gStats;
+ // The last 64 H2G actions per GuC by CT fence (ctSend), to name the request a G2H failure reply refers to.
+diff --git a/kernel/IntelXe/xe_core.cpp b/kernel/IntelXe/xe_core.cpp
+index 64d64db..e49c116 100644
+--- a/kernel/IntelXe/xe_core.cpp
++++ b/kernel/IntelXe/xe_core.cpp
+@@ -3325,6 +3325,13 @@ int gCtxPolicies = 1;
+ // create); a queue keeps the priority it was created with, so a change needs the queues re-created (WindowServer
+ // restart). 0 = the app's own priority.
+ int gWsPrio = 1;
++// WsLowLat: 1 (default) = WindowServer's non-media queues get the GuC low-latency hint at exec-queue create even
++// though the NVMTL plugin deliberately leaves the system's interface out of its own hint (nullmoth nvmtl_guc_hint_env,
++// after GuC MEMORY_CAT_ERROR / GT resets 3/6 times, 2026-11-09). Without the hint SLPC sees GuC load only, and a
++// compositor's sparse submits read as low load: the completion interrupt landed a mean 17.2 ms after a batch ended
++// (jobtime, 2113 jobs; the app queues with the hint take 203 us back to back). debug.intelxe.ws_lowlat 0, the boot-arg
++// -intelxe_nowslowlat or NVRAM intelxe-wslowlat=0 turn it off; a queue keeps the property it was created with.
++int gWsLowLat = 1;
+ int gVcsSingle = 0;   // rb7o debug.intelxe.vcs_single: 1 = video queues on their first placement (before rb7o)
+ // debug.intelxe.job_timeout_ms: the job watchdog (drm_sched's job timeout, xe_guc_submit.c guc_exec_queue_timedout_job;
+ // watchRun): a queue whose oldest submitted job has not completed for this long is taken off the engine (schedule
+@@ -3841,6 +3848,10 @@ struct JtSlot { uint32_t seq, gen, execTs, subTs; bool armed; };
+ static JtSlot *gJtSlots;
+ static volatile uint32_t gJtEngBase, gJtExecTs, gJtIrqTs, gJtWakeTs;
+ static uint64_t gJtN, gJtSkipped, gJtSum[7], gJtMax[7];
++// WsLL diagnostics: the ->irq handled histogram's edges in us and its bucket counts, and how many of WindowServer's
++// queues the WsLowLat force flagged, by class (ioctl exec-queue create).
++static const uint32_t kJtIrqUs[6] = {100, 300, 1000, 3000, 10000, 33000};
++static uint64_t gJtIrqBk[7];
+ static uint32_t jtNow(uint32_t base) { return gDev->mmio(base + 0x358); }   // RING_TIMESTAMP (low dword)
+ static uint32_t jtTicksToNs(uint32_t t) { return gRefClock ? (uint32_t)((uint64_t)t * 1000000000ull / gRefClock) : 0; }   // gRefClock: Hz
+ static void jtSrm(uint32_t *dw, uint32_t &n, uint32_t addr) {
+@@ -3863,6 +3874,13 @@ static void jtCollect(XeQueue *q) {
+ 	for (uint32_t i = 0; i < 7; i++) if (v[i] > 0x7fffffff) { gJtSkipped++; return; }   // out of order: not this job's
+ 	gJtN++;
+ 	for (uint32_t i = 0; i < 7; i++) { gJtSum[i] += v[i]; if (v[i] > gJtMax[i]) gJtMax[i] = v[i]; }
++	{
++		const uint64_t ns = (uint64_t)v[5] * 1000000000ull / (gRefClock ? gRefClock : 1);
++		uint32_t bk = 6;
++		for (uint32_t i = 0; i < 6; i++)
++			if (ns / 1000 < kJtIrqUs[i]) { bk = i; break; }
++		gJtIrqBk[bk]++;
++	}
+ }
+ int xeJobTimeSet(int on) {
+ 	if (!gDev || !gDev->up) return ENXIO;
+@@ -3883,7 +3901,7 @@ int xeJobTimeSet(int on) {
+ 	IOLockLock(gSchedLock);
+ 	gJobTime = on ? 1 : 0;
+ 	gJtN = gJtSkipped = 0;
+-	bzero(gJtSum, sizeof gJtSum); bzero(gJtMax, sizeof gJtMax);
++	bzero(gJtSum, sizeof gJtSum); bzero(gJtMax, sizeof gJtMax); bzero(gJtIrqBk, sizeof gJtIrqBk);
+ 	if (gJtSlots) for (uint32_t i = 0; i < kSlots; i++) gJtSlots[i].armed = false;
+ 	IOLockUnlock(gSchedLock);
+ 	return 0;
+@@ -3897,6 +3915,14 @@ int xeJobTimeString(char *b, size_t len, int fwHold) {
+ 		const uint64_t avg = gJtN ? jtTicksToNs((uint32_t)(gJtSum[i] / gJtN)) : 0, mx = jtTicksToNs((uint32_t)gJtMax[i]);
+ 		k += snprintf(b + k, len - (size_t)k, " %s %llu.%llu (%llu.%llu)", nm[i], avg / 1000, avg % 1000 / 100, mx / 1000, mx % 1000 / 100);
+ 	}
++	// WsLL: the ->irq handled histogram (us) and the force's queue counters, since jobtime started
++	if (k > 0 && (size_t)k < len - 220) {
++		k += snprintf(b + k, len - (size_t)k, "\n->irq us <100/<300/<1k/<3k/<10k/<33k/rest:");
++		for (uint32_t i = 0; i < 7 && k > 0 && (size_t)k < len; i++)
++			k += snprintf(b + k, len - (size_t)k, " %llu", gJtIrqBk[i]);
++		k += snprintf(b + k, len - (size_t)k, "\nwsll queues forced %u (render %u, copy %u, compute %u), media kept %u (since boot)",
++			gStats.wsllForced, gStats.wsllRender, gStats.wsllCopy, gStats.wsllCompute, gStats.wsllMediaKept);
++	}
+ 	IOLockUnlock(gSchedLock);
+ 	return k;
+ }
+@@ -12073,6 +12099,18 @@ static int xeIoctlLocked(XeClientState *c, uint32_t request, uint8_t *buf) {
+ 			if (gWsPrio && props.prio < 2 && !strncmp(c->name, "WindowServer", sizeof("WindowServer")) &&
+ 				!xeQueueMediaClass(eci.engine_class))
+ 				props.prio = 2;
++			// WsLowLat: the GuC low-latency hint for WindowServer's non-media queues too (see gWsLowLat): SLPC asks the
++			// GT for its full frequency on the queue's submits instead of judging from GuC load, which is what a
++			// compositor's sparse submits need. Never cleared: the plugin's own hint stays when it set one.
++			if (gWsLowLat && !props.lowLatency && !strncmp(c->name, "WindowServer", sizeof("WindowServer")) &&
++				!xeQueueMediaClass(eci.engine_class)) {
++				props.lowLatency = 1;
++				gStats.wsllForced++;
++				if (eci.engine_class == DRM_XE_ENGINE_CLASS_RENDER) gStats.wsllRender++;
++				else if (eci.engine_class == DRM_XE_ENGINE_CLASS_COPY) gStats.wsllCopy++;
++				else gStats.wsllCompute++;
++			} else if (gWsLowLat && !props.lowLatency && !strncmp(c->name, "WindowServer", sizeof("WindowServer")))
++				gStats.wsllMediaKept++;   // media queues: the hint not forced
+ 			if ((err = queueProps(e->extensions, eci.engine_class, &props))) return err;
+ 			auto *vm = static_cast<XeVm *>(c->vms.get(e->vm_id));
+ 			if (!vm) return ENOENT;
+-- 
+2.50.1 (Apple Git-155)
+
