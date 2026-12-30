@@ -1,0 +1,163 @@
+From cb10978ec75d78d35a125cc605dcf91d68bd590b Mon Sep 17 00:00:00 2001
+From: whynusn <whynu@whynusndeMacBook-Pro.local>
+Date: Wed, 30 Dec 2026 13:08:14 +0800
+Subject: [PATCH] NVMTLDriver: fold a wait on an event an earlier committed
+ command buffer of the same queue promised
+
+Metal event waits split the command buffer into two submissions when the
+event is not signaled yet at record time. When the producer is a
+committed command buffer of the SAME queue, the queue's commit order
+already runs the producer's commands first, so the wait holds without a
+split: promises are published at the producer's commit into a per-queue
+registry (capped at 96) and the consumer folds the wait like an already
+signaled one.
+
+25% of WindowServer's composites split into two parts today (128 parts/s
+vs 120 fps); every part costs a GuC round trip and a fence wait on the
+submission worker (2.2 ms per part, SCHEDCENSUS). With one part per frame
+the present loop fits the 8.3 ms 120 Hz budget. The g79 event counters
+ride the SCHEDCENSUS line so /tmp/nvmtl.log shows waitsplit vs waitqfold.
+
+Co-authored-by: capy-ai[bot] <230910855+capy-ai[bot]@users.noreply.github.com>
+---
+ nullmoth/plugin/NVMTLEventSync.m | 51 +++++++++++++++++++++++++++++---
+ nullmoth/plugin/NVMTLObjects.h   |  2 +-
+ nullmoth/plugin/NVMTLObjects.m   |  6 ++--
+ 3 files changed, 51 insertions(+), 8 deletions(-)
+
+diff --git a/nullmoth/plugin/NVMTLEventSync.m b/nullmoth/plugin/NVMTLEventSync.m
+index c23ffb1..e97e270 100644
+--- a/nullmoth/plugin/NVMTLEventSync.m
++++ b/nullmoth/plugin/NVMTLEventSync.m
+@@ -95,10 +95,20 @@ static void nvmtl_sc_report(void) {
+     const uint64_t bw = atomic_exchange(&sc_by_worker, 0), bc = atomic_exchange(&sc_by_commit, 0);
+     const uint64_t fn = atomic_exchange(&sc_w_fence_ns, 0), pn = atomic_exchange(&sc_w_pub_ns, 0), wp = atomic_exchange(&sc_w_parts, 0);
+     const double sec = (now - l) / 1e9;
++    // the g79 event rows in the same line: WAITSPLIT (frames that still split) vs WAITQFOLD (folds that keep one submission)
++    char gb[160]; unsigned gk = 0;
++    if (nvmtl_g79_on(NVMTL_G79_EV)) {
++        const uint64_t ws = __atomic_exchange_n(&g_g79c[G79C_WAITSPLIT], 0ull, __ATOMIC_RELAXED),
++            qf = __atomic_exchange_n(&g_g79c[G79C_WAITQFOLD], 0ull, __ATOMIC_RELAXED),
++            qr = __atomic_exchange_n(&g_g79c[G79C_QREG], 0ull, __ATOMIC_RELAXED),
++            wh = __atomic_exchange_n(&g_g79c[G79C_WAITHELD], 0ull, __ATOMIC_RELAXED);
++        gk = (unsigned)snprintf(gb, sizeof gb, "; g79 events: waitsplit %llu, waitqfold %llu, waitheld %llu, qreg %llu",
++            (unsigned long long)ws, (unsigned long long)qf, (unsigned long long)wh, (unsigned long long)qr);
++    }
+     nvlog_keep("SCHEDCENSUS %.1f s: waitUntilScheduled %llu waits, %.1f ms/s waiting (avg %.3f ms, max %.2f ms); scheduled at commit %llu, by the worker %llu; "
+-               "worker: %llu parts, %.1f ms/s waiting part fences, %.1f ms/s publishing surfaces; submit-ahead refusals:%s",
++               "worker: %llu parts, %.1f ms/s waiting part fences, %.1f ms/s publishing surfaces; submit-ahead refusals:%s%s",
+                sec, (unsigned long long)w, wn / 1e6 / sec, w ? wn / 1e6 / (double)w : 0.0, wm / 1e6, (unsigned long long)bc, (unsigned long long)bw,
+-               (unsigned long long)wp, fn / 1e6 / sec, pn / 1e6 / sec, k ? b : " none");
++               (unsigned long long)wp, fn / 1e6 / sec, pn / 1e6 / sec, k ? b : " none", gk ? gb : "");
+ }
+ void nvmtl_sc_wait_done(uint64_t ns) {
+     if (!nvmtl_sc_on()) return;
+@@ -766,6 +776,34 @@ - (void)nvmtlSealPartWithSignal:(id)event value:(uint64_t)value restart:(BOOL)re
+             userInfo:@{NSLocalizedDescriptionKey:@"Could not allocate recording after event boundary"}];
+     }
+ }
++// G79 cross-command-buffer fold: whether a COMMITTED command buffer of this queue promised event >= value. The queue
++// runs its command buffers in commit order, so this command buffer's commands run after the producer's regardless of
++// whether the producer's fence has landed yet — the wait holds without splitting into two submissions. Entries are
++// published at the producer's commit and capped per queue; dropping the oldest only re-enables a split (conservative).
++- (BOOL)nvmtl_g79_queue_promised:(id)event value:(uint64_t)value {
++    NSMutableArray *reg = _queue ? _queue->_g79PromiseReg : nil;
++    if (!reg) return NO;
++    BOOL found = NO;
++    @synchronized (reg) {
++        for (NSArray *p in reg) if (p[0] == event && [p[1] unsignedLongLongValue] >= value) { found = YES; break; }
++    }
++    if (found) nvmtl_g79_count(G79C_WAITQFOLD);
++    return found;
++}
++- (void)nvmtl_g79_publish_promises {
++    if (!_g79Promised.count || !_queue || !nvmtl_g79_on(NVMTL_G79_EV)) return;
++    NSMutableArray *reg = _queue->_g79PromiseReg;
++    if (!reg) {
++        @synchronized ([NVMTLCommandQueue class]) {
++            if (!_queue->_g79PromiseReg) _queue->_g79PromiseReg = [NSMutableArray new];
++            reg = _queue->_g79PromiseReg;
++        }
++    }
++    @synchronized (reg) {
++        for (NSArray *p in _g79Promised) { [reg addObject:p]; nvmtl_g79_count(G79C_QREG); }
++        while (reg.count > 96) [reg removeObjectAtIndex:0];
++    }
++}
+ - (void)nvmtlRecordWait:(id)event value:(uint64_t)value {
+     if (!event || _committed) return;
+     if (nvmtl_g79_on(NVMTL_G79_EV)) {
+@@ -773,10 +811,13 @@ - (void)nvmtlRecordWait:(id)event value:(uint64_t)value {
+         for (NSArray *p in _g79Promised) if (p[0] == event && [p[1] unsignedLongLongValue] >= value) { self_ = YES; break; }
+         BOOL held = !self_ && [event respondsToSelector:@selector(signaledValue)]
+             && ((uint64_t(*)(id,SEL))objc_msgSend)(event, @selector(signaledValue)) >= value;
+-        if (self_ || held) {
++        // a committed earlier command buffer of this queue promised it: the queue order holds the wait (no split)
++        BOOL qprom = !self_ && !held && [self nvmtl_g79_queue_promised:event value:value];
++        if (self_ || held || qprom) {
+             if (_g79C2C && nvmtl_g79_on(NVMTL_G79_WFOLD)) { _g79Owed = YES; nvmtl_g79_count(G79C_WAITFOLD); }
+             else if (_c.cb) { nvmtl_vk_cmd_barrier(&_c); _g79Owed = NO; _g79C2C = NO; }
+-            nvmtl_g79_count(self_ ? G79C_WAITSELF : G79C_WAITHELD);
++            if (self_) nvmtl_g79_count(G79C_WAITSELF);
++            else if (!qprom) nvmtl_g79_count(G79C_WAITHELD);   // qprom: already counted as WAITQFOLD
+             return;
+         }
+         nvmtl_g79_count(G79C_WAITSPLIT);
+@@ -1402,6 +1443,7 @@ - (void)nvmtlSubmitWithEventsV2 { @autoreleasepool {
+     if (!__atomic_load_n(&_rep, __ATOMIC_ACQUIRE)) __atomic_store_n(&_rep, nvmtl_ep_enter(), __ATOMIC_RELEASE);
+     [_completionCondition lock]; _cbstatus = MTLCommandBufferStatusCommitted; [_completionCondition unlock];
+     [self nvmtlSealPartWithSignal:nil value:0 restart:NO];
++    [self nvmtl_g79_publish_promises];
+     if (_scheduleAfterPublish) for (NVMTLSubmissionPart *p in _parts)   // as below
+         if ([p isKindOfClass:[NVMTLSubmissionPart class]] && p->waitEvent) {
+             _scheduleAfterPublish = NO;
+@@ -1429,6 +1471,7 @@ - (void)nvmtlSubmitWithEvents {
+         if (!__atomic_load_n(&_rep, __ATOMIC_ACQUIRE)) __atomic_store_n(&_rep, nvmtl_ep_enter(), __ATOMIC_RELEASE);
+         [_completionCondition lock]; _cbstatus = MTLCommandBufferStatusCommitted; [_completionCondition unlock];
+         [self nvmtlSealPartWithSignal:nil value:0 restart:NO];
++        [self nvmtl_g79_publish_promises];
+         // scheduled-after-publish (nvmtlSealPartWithSignal) is dropped for a command buffer that waits for an event: the
+         // signal may come from a command buffer or the CPU after waitUntilScheduled returns. Nothing is submitted yet.
+         if (_scheduleAfterPublish) for (NVMTLSubmissionPart *p in _parts)
+diff --git a/nullmoth/plugin/NVMTLObjects.h b/nullmoth/plugin/NVMTLObjects.h
+index da17b05..0fe1e72 100644
+--- a/nullmoth/plugin/NVMTLObjects.h
++++ b/nullmoth/plugin/NVMTLObjects.h
+@@ -328,7 +328,7 @@ void nvmtl_texture_desc_swizzle(NVMTLTexture *t, MTLTextureDescriptor *d);
+ // the MTLFunctionDescriptor options it was made with (MTLFunctionOptionCompileToBinary for a binary function); answered by -options
+ @interface NVMTLFunction () { @public MTLFunctionOptions _opts; } @end
+ @interface NVMTLLibrary () { @public NSString *_label; } @end
+-@interface NVMTLCommandQueue () { @public NSString *_label; } @end
++@interface NVMTLCommandQueue () { @public NSString *_label; NSMutableArray *_g79PromiseReg; } @end
+ @interface NVMTLCommandBuffer () { @public NSString *_label; uint64_t _rep; } @end
+ @interface NVMTLCommandBuffer () { @public NSMutableSet *_stTwins; } @end
+ @interface NVMTLTexture () { @public nvk_image _stTwin; BOOL _stTwinTried; BOOL _mipsWritten; } @end
+diff --git a/nullmoth/plugin/NVMTLObjects.m b/nullmoth/plugin/NVMTLObjects.m
+index 30d3b1e..b5b843e 100644
+--- a/nullmoth/plugin/NVMTLObjects.m
++++ b/nullmoth/plugin/NVMTLObjects.m
+@@ -6427,7 +6427,7 @@ @interface NVMTLCommandBuffer () { @public BOOL _g79Owed, _g79C2C; NSMutableArra
+ @interface NVMTLCommandBuffer () { @public __unsafe_unretained NVMTLBuffer *_g79BRing[NVMTL_G79_DUPIDX]; size_t _g79BOff[NVMTL_G79_DUPIDX];
+     uint32_t _g79BLen[NVMTL_G79_DUPIDX]; uint8_t _g79B[NVMTL_G79_DUPIDX][NVMTL_G79_DUPMAX]; } @end
+ enum { NVMTL_G79_BAR = 1, NVMTL_G79_ENC = 2, NVMTL_G79_EV = 4, NVMTL_G79_DUP = 8, NVMTL_G79_WFOLD = 16, NVMTL_G79_SUB = 32 };
+-enum { G79C_ENCNARROW, G79C_ENCFULL, G79C_BARLAZY, G79C_BARFOLD, G79C_OWEDPAID, G79C_SIGRIDE, G79C_WAITSELF, G79C_WAITHELD, G79C_WAITSPLIT, G79C_BYTESDUP, G79C_WAITFOLD, G79C_ENDS, G79C_N };
++enum { G79C_ENCNARROW, G79C_ENCFULL, G79C_BARLAZY, G79C_BARFOLD, G79C_OWEDPAID, G79C_SIGRIDE, G79C_WAITSELF, G79C_WAITHELD, G79C_WAITSPLIT, G79C_BYTESDUP, G79C_WAITFOLD, G79C_WAITQFOLD, G79C_QREG, G79C_ENDS, G79C_N };
+ static uint64_t g_g79c[G79C_N];
+ static int g_g79_off = -1;
+ static int nvmtl_g79_on(int row) {
+@@ -6454,10 +6454,10 @@ static void nvmtl_g79_census(void) {
+     uint64_t n = __atomic_add_fetch(&g_g79c[G79C_ENDS], 1, __ATOMIC_RELAXED);
+     if (!on || (on < 2 && (n & (n - 1)))) return;
+     fprintf(stderr, "G79 ends %llu encnarrow %llu encfull %llu barlazy %llu barfold %llu owedpaid %llu sigride %llu waitself %llu "
+-            "waitheld %llu waitsplit %llu bytesdup %llu waitfold %llu rowsoff 0x%x\n",
++            "waitheld %llu waitsplit %llu bytesdup %llu waitfold %llu waitqfold %llu qreg %llu rowsoff 0x%x\n",
+             n, g_g79c[G79C_ENCNARROW], g_g79c[G79C_ENCFULL], g_g79c[G79C_BARLAZY], g_g79c[G79C_BARFOLD], g_g79c[G79C_OWEDPAID],
+             g_g79c[G79C_SIGRIDE], g_g79c[G79C_WAITSELF], g_g79c[G79C_WAITHELD], g_g79c[G79C_WAITSPLIT],
+-            g_g79c[G79C_BYTESDUP], g_g79c[G79C_WAITFOLD], g_g79_off < 0 ? 0 : g_g79_off);
++            g_g79c[G79C_BYTESDUP], g_g79c[G79C_WAITFOLD], g_g79c[G79C_WAITQFOLD], g_g79c[G79C_QREG], g_g79_off < 0 ? 0 : g_g79_off);
+ }
+ static void nvmtl_g79_flush(NVMTLCommandBuffer *cb) {
+     if (!cb) return;
+-- 
+2.50.1 (Apple Git-155)
+

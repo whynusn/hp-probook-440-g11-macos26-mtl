@@ -1,0 +1,238 @@
+From 5b904a384deb66dab0a7022af2b8106ed318cb5d Mon Sep 17 00:00:00 2001
+From: whynusn <whynu@whynusndeMacBook-Pro.local>
+Date: Wed, 30 Dec 2026 14:04:43 +0800
+Subject: [PATCH] IntelXe: SysPool - freed surface backings handed out whole
+ (debug.intelxe.sys_pool_mb)
+
+WindowServer's surfaces churn: HITCH-SUM on the 440 G11 shows 0.6-1.4 GB
+of >=1 MB allocations per 5 s at 6-9 ms each - the physical-mask alloc,
+the 16 MB bzero + WC flush and the 4k-page IODMACommand map of every
+fresh backing, 16-31% of wall while the UI is busy. A freed adopted
+backing (integrated, system memory, WC) now goes into a pool WHOLE -
+descriptor, pages, DMA map and the gSysUsed accounting stay - and the
+next adoption takes it for a CPU clear (debug.intelxe.sys_pool_zero,
+default on; its old contents can never show: the writer's fence precedes
+the mark that precedes the flip). Cap 320 MB, oldest evicted,
+debug.intelxe.sys_pool_stats reports it. Off with sys_pool_mb=0.
+
+Co-authored-by: capy-ai[bot] <230910855+capy-ai[bot]@users.noreply.github.com>
+---
+ kernel/IntelXe/IntelXe.cpp |  14 +++++
+ kernel/IntelXe/IntelXe.h   |   4 ++
+ kernel/IntelXe/xe_core.cpp | 121 ++++++++++++++++++++++++++++++++++---
+ 3 files changed, 130 insertions(+), 9 deletions(-)
+
+diff --git a/kernel/IntelXe/IntelXe.cpp b/kernel/IntelXe/IntelXe.cpp
+index ab2125f..b687651 100644
+--- a/kernel/IntelXe/IntelXe.cpp
++++ b/kernel/IntelXe/IntelXe.cpp
+@@ -335,6 +335,12 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, gt_reset, CTLTYPE_INT | CTLFLAG_RW, nullpt
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, ctx_policies, CTLFLAG_RW, &gCtxPolicies, 0, "new queues: Linux GuC scheduling policies (1 ms timeslice, 640 ms preemption timeout); 0 = GuC defaults");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, ws_prio, CTLFLAG_RW, &gWsPrio, 0, "new queues of WindowServer: HIGH GuC priority (the composite does not queue behind app frames); a queue keeps the priority it was created with");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, ws_lowlat, CTLFLAG_RW, &gWsLowLat, 0, "new queues of WindowServer: the GuC low-latency hint (SLPC full frequency at submit); -intelxe_nowslowlat / NVRAM intelxe-wslowlat=0 turn it off; a queue keeps the property it was created with");
++extern int gSysPoolMb;
++extern int gSysPoolZero;
++SYSCTL_INT(_debug_intelxe, OID_AUTO, sys_pool_mb, CTLFLAG_RW, &gSysPoolMb, 0, "the freed surface-backing pool's cap, MB (0 = off); a pooled backing is handed out for a CPU clear instead of a fresh alloc+DMA map (6-9 ms per 16 MB surface)");
++SYSCTL_INT(_debug_intelxe, OID_AUTO, sys_pool_zero, CTLFLAG_RW, &gSysPoolZero, 0, "1 = clear a handed-out pooled backing (default, as a fresh alloc); 0 = hand it out as is (the writer's fence precedes the mark that precedes the flip)");
++static int sysPoolStatsHandler SYSCTL_HANDLER_ARGS;
++SYSCTL_PROC(_debug_intelxe, OID_AUTO, sys_pool_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, sysPoolStatsHandler, "A", "the surface-backing pool: entries, bytes, cap, hits, gives, evicts, handout time");
+ extern int gLrcVram;
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, usm, CTLFLAG_RD, &gUsm, 0, "rb7j: GuC page fault (UM) queues on the primary GT (boot-arg -intelxe_nousm: 0)");
+ SYSCTL_INT(_debug_intelxe, OID_AUTO, lrc_vram, CTLFLAG_RW, &gLrcVram, 0, "new exec queues: LRC and ring in VRAM (xe_lrc_init XE_BO_FLAG_VRAM_IF_DGFX); 0 = system memory as before rb7");
+@@ -901,6 +907,11 @@ static int jobTimeStatsHandler SYSCTL_HANDLER_ARGS {
+ 	const int n = gDev ? xeJobTimeString(buf, sizeof buf, gFwHold) : snprintf(buf, sizeof buf, "no device");
+ 	return SYSCTL_OUT(req, buf, (size_t)(n > 0 && n < (int)sizeof buf - 1 ? n : (int)sizeof buf - 1) + 1);
+ }
++static int sysPoolStatsHandler SYSCTL_HANDLER_ARGS {
++	char buf[256];
++	const int n = gDev ? xeSysPoolStats(buf, sizeof buf) : snprintf(buf, sizeof buf, "no device");
++	return SYSCTL_OUT(req, buf, (size_t)(n > 0 && n < (int)sizeof buf - 1 ? n : (int)sizeof buf - 1) + 1);
++}
+ SYSCTL_PROC(_debug_intelxe, OID_AUTO, jobtime_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, jobTimeStatsHandler, "A", "job timing averages");
+ // debug.intelxe.direct / direct_idle_us: direct submission (xe_core.cpp): a low-latency compute queue keeps its context on
+ // the engine, polling a mailbox, while its jobs come less than direct_idle_us apart. On from the bring-up since 12 Nov
+@@ -1250,6 +1261,9 @@ bool IntelXe::start(IOService *provider) {
+ 	sysctl_register_oid(&sysctl__debug_intelxe_ctx_policies);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_ws_prio);      // wsprio: SYSCTL_INT only, was never registered
+ 	sysctl_register_oid(&sysctl__debug_intelxe_ws_lowlat);    // wsll: SYSCTL_INT only, was never registered
++	sysctl_register_oid(&sysctl__debug_intelxe_sys_pool_mb);  // syspool
++	sysctl_register_oid(&sysctl__debug_intelxe_sys_pool_zero);
++	sysctl_register_oid(&sysctl__debug_intelxe_sys_pool_stats);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_rc_yield);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_lrc_vram);
+ 	sysctl_register_oid(&sysctl__debug_intelxe_usm);
+diff --git a/kernel/IntelXe/IntelXe.h b/kernel/IntelXe/IntelXe.h
+index 488da13..df4dfd6 100644
+--- a/kernel/IntelXe/IntelXe.h
++++ b/kernel/IntelXe/IntelXe.h
+@@ -349,6 +349,10 @@ extern int gWsPrio;
+ // create (the NVMTL plugin leaves the system's interface out of its own); off with -intelxe_nowslowlat / NVRAM
+ // intelxe-wslowlat=0
+ extern int gWsLowLat;
++// SysPool: the freed surface-backing pool (xe_core.cpp): debug.intelxe.sys_pool_mb (0 = off), sys_pool_zero, stats
++extern int gSysPoolMb;
++extern int gSysPoolZero;
++int xeSysPoolStats(char *b, size_t len);
+ extern int gTlbEveryBatch;   // rb7k
+ extern int gTlbOp;           // tlblite: debug.intelxe.tlb_op (A/B test of the PPGTT TLB invalidation mode)
+ extern int gWaSkip;          // waaudit: debug.intelxe.wa_skip (xe_waaudit.h kXeWaSkip*), IntelXe.cpp
+diff --git a/kernel/IntelXe/xe_core.cpp b/kernel/IntelXe/xe_core.cpp
+index e49c116..2c1f089 100644
+--- a/kernel/IntelXe/xe_core.cpp
++++ b/kernel/IntelXe/xe_core.cpp
+@@ -438,6 +438,10 @@ struct XeBo {
+ 	// new pages' physical descriptor, the map's old one): a fault asks the pager, which answers KERN_ABORTED (SIGBUS)
+ 	// once its descriptor is freed. Released with the BO, which the map holds until its mapping is gone.
+ 	IOMemoryDescriptor *revokeKeep[2];
++	// SysPool (debug.intelxe.sys_pool_mb): an adopted surface backing (integrated, system memory, WC) that was freed
++	// whole (descriptor + DMA map) into the pool for the next adoption, instead of the 5-9 ms physical-mask alloc,
++	// bzero, WC flush and 4k-page IODMACommand map of a fresh one.
++	bool svPool;
+ };
+ 
+ // pat/flags: to rewrite the PTEs when the BO moves. handle (rb7l): the client's GEM handle the MAP named (0: userptr, NULL
+@@ -857,10 +861,17 @@ static void boGet(XeBo *bo) { OSIncrementAtomic(&bo->refs); }
+ 
+ static volatile SInt32 gDontneedBos;
+ static volatile SInt32 gExportedBoLive;   // rb7t: BOs that were PRIME-exported, alive
++static bool sysPoolGive(XeBo *bo);        // SysPool (xe_core.cpp, surfvram): a freed adopted backing, whole
+ static void boPut(XeBo *bo) {
+ 	if (!bo || OSDecrementAtomic(&bo->refs) != 1) return;
+ 	if (bo->purgeTrack && bo->purgeState == 1) OSDecrementAtomic(&gDontneedBos);   // rb7r: freed while DONTNEED
+ 	if (bo->exported) OSDecrementAtomic(&gExportedBoLive);   // rb7t (debug.intelxe.fd_stats)
++	// SysPool: an adopted surface backing (svPool) with nothing attached goes in whole — descriptor, pages, DMA map and
++	// the gSysUsed accounting stay as they are — and the next adoption takes it for a CPU clear instead of a fresh
++	// 5-9 ms alloc+map. Everything else frees as before.
++	if (!bo->vram && bo->svPool && bo->sys && !bo->user && !bo->cpuMaps && !bo->handles && !bo->pmBackup &&
++		sysPoolGive(bo))
++		return;
+ 	if (bo->vram) vramFree(bo);
+ 	if (bo->sys) OSAddAtomic64(-(SInt64)bo->size, const_cast<SInt64 *>(&gSysUsed));
+ 	bo->dma.unmap();   // the GPU is done with it: its last binding's invalidation has completed
+@@ -10286,6 +10297,87 @@ static void svEv(char kind, uint32_t sid, uint32_t kb, uint32_t a, uint32_t b, i
+ static constexpr uint64_t kSurfVa = 4ull << 40;   // the migrate VM's window onto a surface's pages during a copy
+ 
+ static uint64_t svMs() { return nowNs() / 1000000ull; }
++// SysPool: freed adopted surface backings (integrated, system memory, WC, DMA map alive) kept whole for the next
++// adoption. WindowServer's surfaces churn — HITCH-SUM (2026-12-30): 0.6-1.4 GB of ≥1 MB allocations per 5 s, 6-9 ms
++// each: the physical-mask alloc, the 16 MB bzero + WC flush and the 4k-page IODMACommand map of every fresh backing.
++// A pooled backing pays only the CPU clear on handout (debug.intelxe.sys_pool_zero; its old contents can never show:
++// the writer's fence precedes the mark that precedes the flip). Capped by debug.intelxe.sys_pool_mb, oldest evicted.
++struct SysPoolEnt {
++	SysPoolEnt *next;
++	XeBo *bo;               // refs 1, sys set, dma mapped, WC; not in gSVBytes (gSysUsed still counts it)
++	uint64_t bornNs;
++};
++static SysPoolEnt *gSysPool;        // newest first (gSVLock)
++static uint64_t gSysPoolBytes;
++int gSysPoolMb = 320;        // debug.intelxe.sys_pool_mb (extern: IntelXe.cpp's sysctl)
++int gSysPoolZero = 1;        // debug.intelxe.sys_pool_zero: clear a handed-out backing (1: as a fresh alloc)
++struct SvPoolStats { uint64_t hits, gives, evicts, handoutNs; };
++static SvPoolStats gSVPoolSt;
++int xeSysPoolStats(char *b, size_t len) {
++	IOLockLock(gSVLock);
++	const uint64_t bytes = gSysPoolBytes;
++	uint32_t n = 0;
++	for (SysPoolEnt *p = gSysPool; p; p = p->next) n++;
++	IOLockUnlock(gSVLock);
++	return snprintf(b, len, "pooled %u (%llu MB, cap %d MB, zero %d), hits %llu, gives %llu, evicts %llu, handout %llu ms",
++		n, bytes >> 20, gSysPoolMb, gSysPoolZero, gSVPoolSt.hits, gSVPoolSt.gives, gSVPoolSt.evicts,
++		gSVPoolSt.handoutNs / 1000000ull);
++}
++
++static void sysPoolFreeEnt(SysPoolEnt *p) {   // no lock: the full free of an evicted entry's BO
++	XeBo *bo = p->bo;
++	IOFree(p, sizeof(*p));
++	bo->dma.unmap();
++	OSAddAtomic64(-(SInt64)bo->size, const_cast<SInt64 *>(&gSysUsed));
++	OSSafeReleaseNULL(bo->sys);
++	IOFree(bo, sizeof(*bo));
++}
++static XeBo *sysPoolTake(uint64_t size) {     // no gSVLock held on entry; returns a ready backing or nullptr
++	if (gSysPoolMb <= 0) return nullptr;
++	IOLockLock(gSVLock);
++	SysPoolEnt *best = nullptr, *bprev = nullptr;
++	for (SysPoolEnt *p = gSysPool, *prev = nullptr; p; prev = p, p = p->next) {
++		if (p->bo->size < size) continue;
++		if (!best || p->bo->size < best->bo->size) { best = p; bprev = prev; if (p->bo->size == size) break; }
++	}
++	if (!best) { IOLockUnlock(gSVLock); return nullptr; }
++	if (bprev) bprev->next = best->next; else gSysPool = best->next;
++	gSysPoolBytes -= best->bo->size;
++	IOLockUnlock(gSVLock);
++	XeBo *bo = best->bo;
++	const uint64_t t0 = nowNs();
++	if (gSysPoolZero) {
++		bzero(bo->sys->getBytesNoCopy(), bo->size);
++		flushRange(bo->sys->getBytesNoCopy(), bo->size);
++		__sync_synchronize();
++	}
++	gSVPoolSt.handoutNs += nowNs() - t0;
++	gSVPoolSt.hits++;
++	IOFree(best, sizeof(*best));
++	return bo;
++}
++static bool sysPoolGive(XeBo *bo) {           // takes ownership when true; no gSVLock held on entry
++	if (gSysPoolMb <= 0 || !bo->svPool || !bo->sys || bo->user || bo->cpuMaps || bo->handles || bo->exported) return false;
++	auto *p = static_cast<SysPoolEnt *>(IOMalloc(sizeof(SysPoolEnt)));
++	if (!p) return false;
++	p->bo = bo; p->bornNs = nowNs(); p->next = nullptr;
++	IOLockLock(gSVLock);
++	p->next = gSysPool; gSysPool = p;
++	gSysPoolBytes += bo->size;
++	gSVPoolSt.gives++;
++	while (gSysPoolBytes > (uint64_t)gSysPoolMb << 20 && gSysPool) {   // evict the oldest (the tail)
++		SysPoolEnt **pp = &gSysPool;
++		while ((*pp)->next) pp = &(*pp)->next;
++		SysPoolEnt *old = *pp; *pp = nullptr;
++		gSysPoolBytes -= old->bo->size;
++		gSVPoolSt.evicts++;
++		IOLockUnlock(gSVLock);
++		sysPoolFreeEnt(old);
++		IOLockLock(gSVLock);
++	}
++	IOLockUnlock(gSVLock);
++	return true;
++}
+ static bool svInit() {
+ 	if (!gSVEvLock) { IOSimpleLock *l = IOSimpleLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void *volatile *)&gSVEvLock)) IOSimpleLockFree(l); }
+ 	if (!gSVLock) { IOLock *l = IOLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void *volatile *)&gSVLock)) IOLockFree(l); }
+@@ -10334,15 +10426,26 @@ int xeSurfAdopt(IntelXeSurfAdopt *a) {
+ 			if (!vramAllocBo(bo, size, false, true) && !vramAllocBo(bo, size, false, false)) err = ENOSPC;
+ 			else if (bo->vram && !bo->hi) { vramFree(bo); bo->vram = false; err = ENOSPC; }   // never in the CPU window
+ 		} else {
+-			// integrated: the backing is system memory (the GPU reaches it through the client's VM bindings)
+-			bo->sys = gDev->allocSys(size, false);
+-			if (!bo->sys) err = ENOMEM;
+-			else {
+-				const bool wc = xeSystemBoWC(gXePlat, bo->caching == DRM_XE_GEM_CPU_CACHING_WC);
+-				if (wc) flushRange(bo->sys->getBytesNoCopy(), size);
+-				OSAddAtomic64((SInt64)size, const_cast<SInt64 *>(&gSysUsed));
+-				if (!bo->dma.map(bo->sys)) err = ENOMEM;
+-				else if (!wc) flushRange(bo->sys->getBytesNoCopy(), size);
++			// integrated: the backing is system memory (the GPU reaches it through the client's VM bindings). SysPool
++			// first: a freed backing of at least this size hands out WHOLE (descriptor, pages, DMA map, the gSysUsed
++			// accounting) for a CPU clear, instead of a fresh 5-9 ms alloc + 4k-page map.
++			if (XeBo *pooled = sysPoolTake(size)) {
++				IOFree(bo, sizeof(XeBo));   // the fresh shell is unused
++				bo = pooled;
++				bo->size = size;            // the entry and the budget use the requested size (the pool may give bigger)
++				bo->refs = 1;
++				bo->pins = 1;
++			} else {
++				bo->sys = gDev->allocSys(size, false);
++				if (!bo->sys) err = ENOMEM;
++				else {
++					OSAddAtomic64((SInt64)size, const_cast<SInt64 *>(&gSysUsed));
++					const bool wc = xeSystemBoWC(gXePlat, bo->caching == DRM_XE_GEM_CPU_CACHING_WC);
++					if (wc) flushRange(bo->sys->getBytesNoCopy(), size);
++					if (!bo->dma.map(bo->sys)) err = ENOMEM;
++					else if (!wc) flushRange(bo->sys->getBytesNoCopy(), size);
++					bo->svPool = true;
++				}
+ 			}
+ 		}
+ 	}
+-- 
+2.50.1 (Apple Git-155)
+

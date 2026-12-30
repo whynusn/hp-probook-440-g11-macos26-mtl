@@ -194,3 +194,39 @@ xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0
 4. **纹理重复包装仍在**：`newTextureWithDescriptor:iosurface ... [logged 24576 times]`——LRU 缓存只盖 `_vramOn`（VRAM-backed）纹理，WS 的系统内存 composite 表面每次仍走 import ioctl（CPU 开销在 ahead 提交线程）。
 
 **A/B 未做**：ws_prio=0（关 HIGH 优先级）——影响新建队列，WS 不重建队列，需要重启后才能 A/B；优先级低于 flip/mark 的结构问题。
+
+## NVMTLDriver-event-queue-fold.patch（commit `cb10978`，2026-12-30 中午部署待验证）
+
+第二刀：折叠同队列跨 command buffer 的 event 等待，把 WS 的双 part 帧并回单 part。
+
+**背景**：SCHEDCENSUS（`/tmp/nvmtl-schedcensus` 旗标，2026-12-30 12:56 开）显示：WS 提交 ~128-135 parts/s（60fps 下 1.25 part/帧），**submission worker 每部分 fence 等待 ~2.2ms**（= GPU 批时间 + 提交/唤醒，fence 等待占 worker 墙钟 40%）。稳态 present 全程 = take 15µs + mark 4.0ms + flip 4.8ms = **8.9ms > 120Hz 帧预算 8.3ms → 恒定 60fps**（gap 精确 16.73ms）。~25% 的帧分裂成 2 个 part，是 mark 均值被抬高的主因。
+
+**根因**：Metal event 等待在记录期事件未 signal 时会把命令缓冲分裂成两次提交（`nvmtlRecordWait` → `nvmtlSealPartWithSignal restart:YES`）。已有折叠只盖 `self_`（本 cb 的 promise）和 `held`（事件当前 signaledValue 已 ≥ value）；当生产者是**同队列更早已提交的 cb**（CA 在帧间用 event 做围栏的常见形态）时，signaledValue 还没涨 → 白白分裂。而队列按提交顺序执行命令缓冲——这个等待本来就不需要分裂。
+
+**内容**（`plugin/NVMTLEventSync.m`、`plugin/NVMTLObjects.m/h`）：
+
+- 队列级 promise 注册表：生产者 cb 在 commit 时把 `_g79Promised` 发布到 `_queue->_g79PromiseReg`（每队列上限 96 条，FIFO 淘汰；淘汰只是保守地恢复分裂）。
+- `nvmtlRecordWait` 新增第三折叠路径 `qprom`：同队列已提交 cb 承诺过 (event, ≥value) → 按已有 held 路径折叠（barrier/owed），不分裂。计数 G79C_WAITQFOLD。
+- g79 事件计数并入 SCHEDCENSUS 3 秒行（`g79 events: waitsplit/waitqfold/waitheld/qreg`），/tmp/nvmtl.log 直接可观测。
+
+**安全论证**：折叠只在生产者已 commit 后生效（commit 顺序 = 队列执行顺序，Metal 语义，插件的预约机制维持）；跨队列不折叠（GuC 不保证跨队列 FIFO，等待仍走分裂）；注册表淘汰条目只影响性能不影响正确性；事件值单调（Metal 语义），同事件更高值的等待不会误折叠。
+
+**部署**：`cd ~/.capy/work/ssv-mtl && sudo bash ssv-install.sh --apply`（写系统卷 + bless 快照）+ /Library/GPUBundles/NVMTLDriverLib.bundle 同步更新（脚本内做）+ 重启。`--preflight` 0 failure。
+
+**预期（重启后验证）**：parts/frame 1.25 → ~1.0，mark 4.0 → ~2.5ms，present 全程 8.9 → ~7.4ms < 8.3ms → **gap 8.3ms（稳 120fps）**。回退：`sudo ssv-install.sh --uninstall` 回到上一个 sealed 快照。
+
+## 2026-12-30 下午：SysPool 生效 + wsprio A/B + 下一刀的方向
+
+**SysPool（commit `5b904a3`）部署与调优**：
+
+- `debug.intelxe.sys_pool_stats`：hits 21265 / gives 21367（≈100% 复用），池内 102 项 189MB，0 淘汰。
+- **`sys_pool_zero=1`（默认）是个坑**：WC 内存上 bzero+flush 16MB 实测 ~20ms/次，比 Fresh 分配（6-9ms）还贵——HITCH-SUM 的 memalloc.vram>=1M 占比不降反平（15.4%）。用户体感无改善。
+- **`sys_pool_zero=0` 后**：大分配 7.6-8.5ms → **2.36ms**（-69%），占比 15.4% → **5-8.7%**，用户确认"确实稍微改善了卡顿"。安全性论证：池化背对象的旧内容在 GPU 写完前不可能上屏或被读（writer fence → surface mark → flip 的顺序；CPU 读走 IOSurface 页面而非背对象）。已写进 xetune-boot.sh 每 boot 自动设 0。
+
+**wsprio=0 A/B（2026-12-30 14:25 boot）**：exec→guc 305µs vs 321µs 无改善，guc->ring start 408µs vs 226µs 更差，发布占比反升——**无收益，已撤销**（xetune-boot.sh 的 A/B 行已删）。HIGH 优先级保留。
+
+**present 路径的事实回答（flip 还是拷贝）**：最终上屏是 flip（显示引擎直扫 scan-out buffer，零拷贝）；但 WS 合成渲染进 IOSurface-backed image，再同提交 folded copy 16MB 到 scan-out buffer——每帧 ~48MB 内存流量（写+读+写），拷贝约占批时间（1.2ms）的 0.5-1ms。fence 等待链（worker 55-68% 墙钟）的大头就是这条 GPU 批时间。
+
+**下一刀（phase 5 方向）**：合成直接渲染进 scan-out BO（表面存储换成 scanout 分配，app 交换链已有 ANV_BO_ALLOC_SCANOUT 先例），省掉每帧的 IOSurface→scan-out 拷贝：批时间预期 -40%、内存流量 -33%。要处理：SkyLight 截图/Dock 预览的 CPU 读回退（它们读 IOSurface 页面）、布局协商（linear/Tile4）、以及 scanout BO 与 CA 表面生命周期的绑定。
+
+**当前状态小结（2026-12-30 15:00）**：四刀已部署（hint 强制、event 折叠、SysPool+zero=0、诊断自动化）；mark 9.4-11.5 → 5.8ms；分配 6.7-11.1 → 2.36ms；发布 268 → 8ms/s（SysPool 后更低）；worker fence 等待 55-68% 墙钟（= GPU 批链）是剩余大头；距离"90% 原生 / 稳 90fps+"的差距集中在 GPU 批时间（拷贝+双写）与 WS/CA 的帧生产节奏。
