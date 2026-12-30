@@ -228,13 +228,14 @@ SCHEDCENSUS（旗标文件开关的诊断）发现：WS 提交 128–135 parts/s
 
 **实现与部署**：三个文件六处改动（NVMTLObjects.h/.m、NVMTLEventSync.m），编译 0 error（UUID `9B0E6262`），preflight 0 failure，`NVMTL_P5=1` 写进 conf，`/Library` 后备副本同步，新 boot snapshot blessed（12-30 15:2x）。
 
-**待重启验证（A/B 清单）**：
+**A/B 判决（12-30 晚，两次重启对照）**：同一测量协议（90 s 采样器 + 用户 15 s 拖动，读 `debug.nmxaccel_flips` 速率）：
 
-1. `nvmtl.log` 出现 `p5: surface N: composites render straight into the scan-out buffer`、`p5: N frames rendered straight into scan-out buffers (folded copies skipped)`。
-2. `phase 4 summary` 的 marked 计数继续增长（mark 流程不回归）。
-3. **CPU 读正确性**：截图 / Dock 预览 / SkyLight capture 内容正确（走 page-off 路径）。
-4. HITCH-SUM 里 GPU 批时间相关项下降；present 全程 / gap 变化。
-5. 画面无异常（若异常：conf 里 `NVMTL_P5=0` 重启即回退）。
+| 配置 | 拖动 flips/s（最佳 16 s 窗） | 主观 |
+|---|---|---|
+| **p5 ON** | **52.5** | 与此前"差不多或更好" |
+| p5 OFF | 35.2 | 用户："稍微还更卡" |
+
+**p5 保留开启**：客观 +50% 与主观一致。机制层数据（p5 boot）：20000+ 帧直渲、0 复退（无 level/slice/resolve 回退）、0 alias 拒绝、phase 4 marks 照常（25461 marked / 0 refused）、内核无错误、scan-out page-off 正常（copy 失败/超时 0）、**flip 全部准时（pacing late 0，2129 s / 62740 flips）**。剩余观察：合成 part 的 fence 等待 ~4.2 ms（parts 变大后的单 part 往返，per-frame GPU 时间与 p5 前相当）；拖动 flips ~52/s 的上限来源（CA 生产节拍 vs present 管线）待组合配置下复测。
 
 ---
 
