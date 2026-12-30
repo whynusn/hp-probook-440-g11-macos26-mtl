@@ -249,6 +249,8 @@ SCHEDCENSUS（旗标文件开关的诊断）发现：WS 提交 128–135 parts/s
 | 3 blackrion bring-up | 12-28 | stage3 两次：回滚→补 PWM 背光 + iGPU surfvram → 日常 | 6.6 fps → 日常可用 |
 | 4 流畅度第一轮 | 12-28 晚~29 | 五根因修复、stage3c/d、纹理 LRU、irqfilter、WSprio | 85% 错帧→47 fps；irq->waiter 609→21 µs；mark 11.7→4.5 ms |
 | 5 四刀 | 12-29 深夜~30 | WsLowLat、event fold、SysPool+zero=0、诊断自动化 | mark 9.4-11.5→5.8；大分配 →2.36 ms（-69%）；恒 60fps 的结构定位 |
-| 6 phase 5 | 12-30 | 合成直渲 scan-out（alias image），已部署待重启验证 | 消每帧 16 MB folded copy（预期批 -40%） |
+| 6 phase 5 + 坏帧修复 | 12-30 | 别名直渲（判决保留）+ sv_demote=0（拖动期降级反噬的根因修复） | 拖动 flips 35.2→52.5→**73.0/s**；坏帧空窗 -80%；消每帧 16 MB folded copy |
+
+坏帧 root cause 的完整分析见 [`badframes.md`](badframes.md)。
 
 > 未完成的线头（网络/蓝牙/亮度等杂项与共享缓存评估）见 [`status.md`](status.md) 的「未完成与观察项」。

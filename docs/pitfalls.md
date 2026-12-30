@@ -41,7 +41,8 @@
 | **sparse 纹理翻车** | `iconservicesagent` 每开机 100% CPU 循环 5–15 分钟 | 翻译器拒绝 `sparse_color::resident()` shader，CoreImage 无限重试 | 从 conf 移除 `NVMTL_SPARSE_*` | ✅ 修复；**测试全过 ≠ 真实负载无坑** |
 | `sys_pool_zero=1`（默认）更慢 | 池命中 100% 但 memalloc 占比不降反平 | WC 内存上 bzero+flush 16 MB ~20 ms，比 Fresh 分配（6–9 ms）还贵 | `sys_pool_zero=0`（xetune-boot.sh 每 boot 设） | ✅ 修复（大分配 -69%） |
 | `debug.nmxaccel_txn_early=1` | **挂死 WindowServer** | presentcost2 的 txn_early 与本机合成路径冲突 | 保持 0；`async_no_wait` 另测 | ⚠️ 已知死旋钮 |
-| `debug.nmxaccel_async_no_wait=1` | 生产端解锁（parts 75/s），但 async 队列/丢弃计数 0（未真正介入）；单独开收益 ~+21%（42.6 vs 35.2 flips/s，同为 p5-off） | 12-30 晚开 + 持久化；**与 p5 组合复测中** | 👀 A/B 中 |
+| `debug.nmxaccel_async_no_wait=1` | 生产端解锁（parts 75/s）；async 队列/丢弃计数 0（未真正介入） | 12-30 晚开 + 持久化 | 👀 组合在用 |
+| **拖动期坏帧** | 平均 ~53 fps 但散布坏帧（20 s 拖动 127 个 ≥20ms 空窗）；拖动期 page-off ×79、降级 ×12 | **降级规则（rb7f）的经济学在 UMA 上反相**：page-off 本地拷贝很便宜，降级却让写者每帧 copy out 16 MB + mark 被拒 | `debug.nmxaccel_sv_demote=0`：空窗 127→26（-80%）、翻转 53.6→73.0/s | ✅ 修复（详见 badframes.md） |
 | CASyncFix | WS CPU 45→166%、mark 5→14 ms | 取消背压后 WS 空转 | 禁用（文件保留） | ✅ 撤销 |
 | `launchctl setenv` 到不了 WS | 用户态 env 旋钮对 WS 无效 | WS 由系统 launchd 启动，环境来源不同 | 走 `nvrm610.conf`（插件读）或内核侧 | ✅ 有规矩了 |
 | SYSCTL 只定义不注册 | `debug.intelxe.ws_prio` 旋钮不存在 | 本库不用 section 注册，每个 oid 要手写 `sysctl_register_oid()` | WsLowLat 补里补注册 | ✅ 修复 |
