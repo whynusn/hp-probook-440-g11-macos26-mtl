@@ -13,7 +13,7 @@
 | [IntelXeFB-NMXAccel-mtl-smooth.patch](IntelXeFB-NMXAccel-mtl-smooth.patch) | `IntelXeFB` + `NMXAccel` | 7b88cd6 | 12-28 | 800 ms surface wait + 光标 SAGV/transition 水位 + DDB 水位检查 | ✅ 日常验证 |
 | [NVMTLDriver-surface-texture-cache.patch](NVMTLDriver-surface-texture-cache.patch) | `plugin/NVMTLDevice.m` | 68189bc | 12-28 | VRAM-backed 表面纹理强引用 LRU（WS 主线程 24% ioctl 的修复） | ✅ 验证（imports 57/s → 个位数） |
 | [IntelXe-ws-prio.patch](IntelXe-ws-prio.patch) | `kernel/IntelXe` | f74c8ee | 12-29 | WindowServer 非媒体队列 GuC HIGH 优先级 | ✅ 验证（mark 5.83→4.47 ms） |
-| [NMXAccel-txn-early.patch](NMXAccel-txn-early.patch) | `nvrm-accel` | a267132 | 12-29 | presentcost2：事务在 flip 排队时就完成 | ⚠️ staged；`txn_early=1` 实测挂死 WS，保持 0 |
+| [NMXAccel-txn-early.patch](NMXAccel-txn-early.patch) | `nvrm-accel` | a267132 + 12-30 修复 | 12-29/30 | presentcost2：事务在 arm 时完成（**挂死根因已修**：槽位 busy 保持到 flip 落地，UUID DDBF19A9） | ✅ 已启用并持久化（微改善，无冻结） |
 | [NMXAccel-async-no-wait.patch](NMXAccel-async-no-wait.patch) | `nvrm-accel` | a267132 | 12-29 | presentcost2：上一帧在飞时提交立即排队 | ⬜ staged，A/B 待做 |
 | [IntelXe-wslowlat.patch](IntelXe-wslowlat.patch) | `kernel/IntelXe` | d881e6c | 12-30 | WsLowLat：WS 非媒体队列强制 GuC low-latency hint + sysctl 注册修复 | ✅ 验证（mark 9.4-11.5→5.8-7.8 ms） |
 | [IntelXe-sys-pool.patch](IntelXe-sys-pool.patch) | `kernel/IntelXe` | 29da2c5 | 12-30 | SysPool：释放的 16 MB 表面背对象入池复用 | ✅ 验证（大分配 -69%，`sys_pool_zero=0`） |

@@ -40,8 +40,8 @@
 | 纹理重复包装 | WS 主线程 24% 卡在 surfvram import ioctl | WS 每帧重新包装同一批 IOSurface，插件只缓存私有镜像 | 强引用 LRU 16 条 | ✅ 修复（imports 57/s → 个位数） |
 | **sparse 纹理翻车** | `iconservicesagent` 每开机 100% CPU 循环 5–15 分钟 | 翻译器拒绝 `sparse_color::resident()` shader，CoreImage 无限重试 | 从 conf 移除 `NVMTL_SPARSE_*` | ✅ 修复；**测试全过 ≠ 真实负载无坑** |
 | `sys_pool_zero=1`（默认）更慢 | 池命中 100% 但 memalloc 占比不降反平 | WC 内存上 bzero+flush 16 MB ~20 ms，比 Fresh 分配（6–9 ms）还贵 | `sys_pool_zero=0`（xetune-boot.sh 每 boot 设） | ✅ 修复（大分配 -69%） |
-| `debug.nmxaccel_txn_early=1` | **挂死 WindowServer** | presentcost2 的 txn_early 与本机合成路径冲突 | 保持 0；`async_no_wait` 另测 | ⚠️ 已知死旋钮 |
-| `debug.nmxaccel_async_no_wait=1` | 生产端解锁（parts 75/s）；async 队列/丢弃计数 0（未真正介入） | 12-30 晚开 + 持久化 | 👀 组合在用 |
+| `debug.nmxaccel_txn_early=1` | **挂死 WindowServer**（自旋 64% CPU） | 第一版把事务完成与槽位释放都放在 arm——SkyLight 呈现循环失去背压，无限重呈现 | **已修复**：事务在 arm 完成，槽位 busy 保持到 flip 落地（完成回调只做簿记） | ✅ 修复（12-30 晚），已启用+持久化 |
+| `debug.nmxaccel_async_no_wait=1` | 生产端解锁；与 txn_early 配对（深度 2 队列 + 丢弃） | 12-30 晚开 + 持久化 | ✅ 组合在用 |
 | **拖动期坏帧** | 平均 ~53 fps 但散布坏帧（20 s 拖动 127 个 ≥20ms 空窗）；拖动期 page-off ×79、降级 ×12 | **降级规则（rb7f）的经济学在 UMA 上反相**：page-off 本地拷贝很便宜，降级却让写者每帧 copy out 16 MB + mark 被拒 | `debug.nmxaccel_sv_demote=0`：空窗 127→26（-80%）、翻转 53.6→73.0/s | ✅ 修复（详见 badframes.md） |
 | CASyncFix | WS CPU 45→166%、mark 5→14 ms | 取消背压后 WS 空转 | 禁用（文件保留） | ✅ 撤销 |
 | `launchctl setenv` 到不了 WS | 用户态 env 旋钮对 WS 无效 | WS 由系统 launchd 启动，环境来源不同 | 走 `nvrm610.conf`（插件读）或内核侧 | ✅ 有规矩了 |

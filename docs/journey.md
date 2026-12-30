@@ -253,4 +253,16 @@ SCHEDCENSUS（旗标文件开关的诊断）发现：WS 提交 128–135 parts/s
 
 坏帧 root cause 的完整分析见 [`badframes.md`](badframes.md)。
 
+## 阶段 6 续 · txn_early 挂死的根因修复（12-30 晚）
+
+presentcost2 的 `txn_early`（事务在 flip arm 时完成，不等上屏）是解锁 CA 生产节拍的正路，但一开就挂死 WindowServer（桌面冻结、WS 自旋 64% CPU、flips 冻结）。
+
+**根因（12-30 晚复现定位）**：第一版实现把事务完成（`signalTransactionInterrupt`）和槽位释放（`nmxFinish` 清 busy）都放在 arm 时——SkyLight 的呈现循环失去唯一的背压（stock 流程里事务要等 flip 上屏才完成），事务瞬间完成 → 无限重呈现 → 自旋冻结。
+
+**修复**：事务照常在 arm 时完成（`nmxPresent` 里直接 signal），但**槽位保持 busy 直到 flip 真正落地**——完成回调（`nmxFlipDone` 的 retire 路径）只做簿记（清 busy、接手排队帧、计数），不再发第二次信号。背压回归：下一个 present 在 busy 期间排队（深度 2，`async_no_wait`），丢弃最旧帧。
+
+**结果**：挂死不复现（稳定运行 + 拖动测试），拖动 73.5 flips/s、空窗 5%、**0 丢帧 0 排队 0 迟到**。主观判定"一丝进步"，保留并持久化（tune.sh）。
+
+**剩余瓶颈的诚实定位**：present 循环 ≈ CA 编码（~8-10 ms，Apple 侧，占 WS CPU ~75%）+ present/mark（~3-4 ms，已优化到位）。73/s 的上限来自 CA 编码吞吐；本机还能动的：翻译器状态发射（~4%）+ Mesa 每 draw（~4%）≈ 73 → ~78-80。90 fps 稳定需要 CA 编码成本实质下降（Apple 侧）——设置面板热启动 5 s 是独立的 ExtensionKit 生成问题，另行排查。
+
 > 未完成的线头（网络/蓝牙/亮度等杂项与共享缓存评估）见 [`status.md`](status.md) 的「未完成与观察项」。

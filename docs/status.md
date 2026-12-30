@@ -26,6 +26,8 @@ blackrion 0.1.8 MTL 栈 + 四刀优化 + **phase 5（别名直渲，A/B 判决�
 - **NVRAM**：`intelxe-irqfilter=1`。
 - **`xetune-boot.sh`**（LaunchDaemon，每 boot）：`jobtime=1`、`fw_hold=1`、schedcensus 旗标、`sys_pool_zero=0`。
 - **坏帧修复**：`debug.nmxaccel_sv_demote=0`（tune.sh 持久化；MTL UMA 上降级经济学反相，拖动期 CPU 读会退化写者）。
+- **txn_early=1**（tune.sh 持久化；挂死根因已修：槽位 busy 保持到 flip 落地；NMXAccel UUID DDBF19A9，旧二进制备份 `.bak-*`）。
+- **自恢复监控**：`launchctl submit -l txnwatch`（root 常驻，翻转冻结 ≥6s 且 WS 自旋 ≥40% CPU → 抓栈 + 自动关回 txn_early）。
 - **已知危险旋钮**：`debug.nmxaccel_txn_early=1` 会挂死 WindowServer——保持 0。
 
 ## 测量基线（最近一次整轮，12-30 15:00 boot）
@@ -43,7 +45,7 @@ blackrion 0.1.8 MTL 栈 + 四刀优化 + **phase 5（别名直渲，A/B 判决�
 
 ## 下一步（核心目标：稳定 90 fps，冲 110+）
 
-坏帧修复后拖动实测 **73.0 flips/s**（基线 53.6），空窗 -80%。剩余瓶颈：CA 生产节拍（63-73 parts/s）——90 fps 的下一格；候选 = txn_early 的 WS 挂死根因修复（生产节拍解锁的正路）+ 剩余 3% 空窗来源（memalloc 尖峰、中断尾巴）。坏帧分析见 [`badframes.md`](badframes.md)。
+坏帧修复 + txn_early 修复后拖动实测 **73-73.5 flips/s**（今晚起点 35.2），空窗 -80%→5%，0 丢帧。**剩余瓶颈 = CA 编码吞吐（Apple 侧，WS CPU ~75%）**；本机可动空间：翻译器状态发射 ~4% + Mesa 每 draw ~4% ≈ 73 → ~78-80。设置面板热启动 5 s = 独立的 ExtensionKit 问题，待专项排查。
 
 ## 未完成与观察项
 
