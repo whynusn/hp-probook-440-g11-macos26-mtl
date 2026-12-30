@@ -1,5 +1,7 @@
 # 升级到 0.1.8（Meteor Lake 版）
 
+> 历程见 [journey.md](journey.md)；坑见 [pitfalls.md](pitfalls.md)。
+
 目标：在保留 440 的 MTL 内核栈（`IntelXe.kext` 0.1.7 MTL 分支、`IntelXeFB.kext` 0.1.7、`HybridPM.kext`）的前提下，把上游 0.1.8 的用户态组件装到系统，拿到 0.1.8 Metal 驱动的 UI 性能修复。
 
 ## 前置

@@ -1,5 +1,7 @@
 # 诊断记录（2026-12-27）
 
+> 完整时间线见 [journey.md](journey.md)；坑速查见 [pitfalls.md](pitfalls.md)。
+
 本机：HP ProBook 440 G11，Core Ultra 5 125H（Meteor Lake 0xAA），Arc Graphics 8086:7D55，32 GB，2560×1600 @ 120 Hz eDP HiDPI，macOS 26.7 (25G229)。
 
 ## 1. GPU 被 440 的防 PL4 调优封顶在 1450 MHz

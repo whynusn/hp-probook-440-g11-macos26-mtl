@@ -1,5 +1,7 @@
 # 性能测量
 
+> 时间线与每项干预的前后数字见 [`journey.md`](journey.md)；测量工具与读法见 [`diagnostics.md`](diagnostics.md)。本文件按测量主题归档。
+
 测量时间：2026-12-27 晚 ~ 2026-12-28 凌晨。机器：HP ProBook 440 G11，Core Ultra 5 125H，Arc 8086:7D55，2560×1600 @ 120 Hz HiDPI，macOS 26.7。
 
 ## 1. 错帧 / 出帧（`debug.nmxaccel_vbl_miss` / `vbl_due` / `flips`）

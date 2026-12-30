@@ -1,5 +1,7 @@
 # 内核态 MTL 移植调研：blackrion/intelxe-mtl（0.1.8 + Meteor Lake bring-up）
 
+> 历程见 [journey.md](journey.md)；当前补丁索引见 [../patches/blackrion-mtl/README.md](../patches/blackrion-mtl/README.md)。
+
 日期：2026-12-28。目标：把上游 0.1.8 的 `IntelXe.kext` 内核修复（`MEMORY_CAT_ERROR`、display boost 分步提频、workaround audit 等）带到本机 MTL（8086:7D55），替代 440 的闭源 0.1.7 fork。
 
 ## 结论
