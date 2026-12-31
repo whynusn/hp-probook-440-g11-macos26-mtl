@@ -78,3 +78,8 @@
 | ~~txn_early=1~~ | ✅ 翻案（12-30）：挂死根因已修（槽位 busy 保持到 flip 落地），现 =1 稳定运行 |
 | raw VkDeviceMemory 池化（12-31） | staging 内存的页在分配后被内核 import 到 IOSurface，池化复用让新 surface 拿到带死 surface 页绑定的 memory：gpu/submit 7.6→29.4 ms（4 倍）。安全池化只在 heap-texture 层或 Mesa allocator 内 |
 | NVMTL_BG_XLATE=0（12-31） | 后台投机翻译改按需同步：WebKit 等重度 Metal 进程持续卡 13-22 ms/新 shader 函数，空闲 53→24 flips；开机风暴是分钟级、这个是全天候 → 不值得 |
+| compute dispatch 触发 fetch taint-all（12-31） | cs_reach 把任何 compute dispatch 当"写内存"→ 全进程 fetch 逐三角拆分（draw 12 倍）。修复：dispatch 是独立 encoder item、barrier 本就排序它，只 taint 当前绑定 buffer（ae1a5ac）。一杆见分晓指标 = HITCH-SUM 的 cmd.draw 绝对数 |
+| 部署版本记账（12-31） | apply 会重签 staging 副本：build 产物 sha ≠ staging sha ≠ marker sha，三者都"正确"。核对只做"系统卷 vs staging"逐文件对比，别拿 build sha 当期望值 |
+| WS watchdog 击杀现场解读（12-31） | stackshot：TH_RUN on-core + 用户态 CPU 烧满 = 忙死（重计算）不是锁死；"7 次 checkin/270s"是服务级账本、跨重启累计（进程 processUptime 才 40s）；SecurityAgent turnstile 阻塞在 WS 上 = 登录栈反复重启的证据 |
+| /tmp 里的运维脚本要落盘（12-31） | txn-watch.sh 只存 /tmp，重启即丢且无副本；持久工具一律放 ~/.capy/work 并提交 |
+| 修复版未过差分校验就观察全局现象（12-31） | 台前调度闪烁归因新 translator 只是假设（taint 同时段活跃）；先回滚止损，重部署前用真实巨输入差分校验 |

@@ -281,4 +281,14 @@ presentcost2 的 `txn_early`（事务在 flip arm 时完成，不等上屏）是
 
 **翻译器 O(n²) 复现与定位**（Rust 工具链 USTC 镜像装回）：Spotlight 的 18 MB default.metallib（1837 函数）卡死 55 min 的采样实锤 = split_source_body_blocks 每块重建类型表 + 发射器 result_id 每次 resolve_type+深克隆+rehash。合成复现：150k 行单块 = 17.3 s（~115 µs/行）；15k 链式块直接爆栈（第二个健壮性 bug）。修复设计已有，实施排下次。
 
+**晚间：指纹落网 → 根治 → 上机验证（一次 WS watchdog 双击杀插在中间）**
+
+fo_vhash 第一次抓到 module 00000000——hash 只挂在渲染管线创建路径，compute 没挂；补上（f5cdce1）后第二次触发抓到真指纹 **module 5e17ff7c**（WindowServer）：CoreImage 拼接 ci_* 滤镜图（graph ci_affine_clamp_to_alpha_premul_curve_unpremul_colormatrix）的 compute kernel，"GPU 写无法归因到 buffer" → cs_reach 把全进程 fetch 绘制 taint 成逐三角拆分。修复（ae1a5ac）想明白了再动手：compute dispatch 本就是独立 encoder item，per-draw barrier 本就正确排序它——taint-all 是过度保护，删除分支、只 taint 当前绑定 buffer；渲染管线自身写内存的 taint 路径保留。
+
+同一时段 result_id 修复版 translator（27.74s→15.55s，2303 测试零回归；后台线程 16MB NSThread 栈修爆栈）上机后，用户报告台前调度高频闪烁——**因果未证实**（taint 同时段也活跃），但止损优先：回滚为旧 translator（现行 b8b51c4f，闪烁版存档 .bak-1231-broken）。已知代价：旧版对 Spotlight 级巨库慢（37MB .ll 新版 55s / 旧版分钟级），重部署前先做真实输入差分校验。
+
+**WS watchdog 双击杀（A5F15C7F stackshot 定性）**：20:47:08 与 20:47:57 两次 .spin 击杀，都在 20:42 那次开机的前 5 分钟（冷缓存 + taint + 当时在机的闪烁版 translator）。stackshot 排除死锁：ws_main_thread TH_RUN on-core——WS 进程 40 秒寿命烧 33.5s 用户态 CPU，另一 worker 33.2s（≈1.7 核满载），56 万缺页（翻译/编译负载指纹）；主线程栈尾三帧递归循环 ×15（无符号，未定名）；SecurityAgent ×4（180/130/88/38s）且 turnstile 直接阻塞在 WS 上 = "起→卡→杀→重启"循环。结论：冷缓存重翻译 + taint 拆分把 WS 主线程拖到 CPU 满载，watchdog 40s 无 checkin 击杀。两个放大器均已移除；若再出现，立即 sample WS 主线程定位递归点。
+
+**23:48 boot（taint 修复 + 回滚版 translator）验证**：系统卷两件套 shasum 逐文件核对通过；全 boot 日志 0 条 "tainting all fetch draws"；无新 WS watchdog 报告；空闲 flips 52/s（健康带）；aircache 11523 条不变（缓存命中、零重翻译），load 从 15 回落 3.5。附带观察：午夜空闲 HITCH-SUM gpu 等待 ~12 ms/present、cmd.draw ~43k/s（昨日健康同工况 0.99 ms / 10-12k/s）——疑似锁屏/动态壁纸渲染工况不同，待实际使用复测。另记 21:28 shutdown stall（第一次重启卡关机，后完成）。
+
 > 未完成的线头见 [`status.md`](status.md) 的「未完成与观察项」。

@@ -46,21 +46,24 @@ blackrion 0.1.8 MTL 栈 + p5 别名直渲 + txn_early（修复版）+ **12-31 �
 ## 下一步（核心目标：稳定 90 fps，冲 110+）
 
 12-31 主线索更新：
-- **fetchorder taint（12-31 下午定位的主回归源）**：WS 会话中出现"无法归因 GPU 写"的 compute kernel 时，全进程 fetch 绘制退回逐三角拆分（draw/屏障 ~12 倍，gpu/submit 7.6→10.6 ms，空闲 53→24-40 flips）。**会话级粘性**——注销重登即恢复（17:05 验证：空闲 64 flips、gpu/submit 0.99 ms）。诊断版插件已编好未部署（下次自然重启捎带），触发时打印 pipeline 指纹，再决定修 cs_reach 归因还是按 pipeline 白名单。
+- **fetchorder taint：已根治并上机验证**。指纹两步定位：渲染路径 hash 漏了 compute（补 f5cdce1），第二次触发抓到真指纹 module 5e17ff7c（WindowServer，CoreImage 拼接 ci_* 滤镜图的 compute kernel）。修复 ae1a5ac：compute dispatch 本就是独立 encoder item、per-draw barrier 本就正确排序它，删除 cs_reach 的 taint-all 分支、只 taint 当前绑定 buffer（渲染管线自身写内存的 taint 保留）。23:48 boot 验证：driver 10292ba2 + 回滚版 translator 全部在位，全 boot 日志 0 条 "tainting all fetch draws"，无新 WS watchdog 报告，空闲 flips 52/s，aircache 11523 条不变（零重翻译）。
 - **memalloc 高频分配（池化撤后的正确解法）**：空闲 55 次/s 的 staging image 分配（0.3-0.9 ms/次，占墙钟 5-12%）。安全做法在 **heap-texture 池层**（驱动已有该层且工作正常："15 placed new, 1 recycled, 10 parked"），或 Mesa 侧 anv_allocator 的系统内存 suballocation——不动 raw VkDeviceMemory。
 - **fetch A/B 判决（CSAG-3）**：fetch 屏障不是主瓶颈（关掉 GPU 时间不变、且黑块复现），**排除**。瓶颈钉死在：GPU 合成本体 ~10 ms/submit + WS 单核 CPU + memalloc 高频分配。
-- 翻译器 O(n²)：合成复现完成（150k 行单块 = 17.3 s，~115 µs/行；15k 链式块爆栈），修复设计已有（跨块共享类型环境 + result_id 免 resolve/clone），Rust 工具链就绪（USTC 镜像），下次做。
+- 翻译器 result_id 修复（3d2155d）已验证但已回滚下机：150k 行 27.74s→15.55s（1.78×），2303 测试零回归；后台翻译线程 16 MB NSThread 栈（GCD 512KB 在 15k 链式块爆栈）。上机后出现台前调度高频闪烁（因果未证实），止损回滚旧版（闪烁版存 .bak-1231-broken）。重部署前置：aircache 真实巨输入（37MB .ll）新旧差分校验 + 闪烁场景复测。parse 侧平方级（split_source_body_blocks 每块重建类型表）仍未修。
 - 设置面板热启动 5 s = 独立的 ExtensionKit 问题，待专项排查。
 
 ## 未完成与观察项
 
-- **fetchorder taint 元凶定位**：诊断版插件（fo_vhash 日志）已编译未部署，下次自然重启捎带；触发后定位是哪个库的 compute kernel，修 cs_reach 或加白名单。
-- **翻译器 O(n²) 修复**：复现 + 剖析完成（emit 侧 result_id 每次 resolve_type+深克隆 + rehash churn；parse 侧 split_source_body_blocks 每块重建类型表；15k 链式块爆栈），修复实施待做（~1-2 h）。
+- **台前调度/WPS 闪烁判决**：回滚 + taint 修复双生效后的用户目验（只有人眼能判）。
+- **新 translator 重部署**：先 aircache 37MB .ll 真实输入差分校验（修复版 vs 旧版输出），再上机。
+- **翻译器 parse 侧平方级**：split_source_body_blocks 每块重建类型表——旧 translator 在机期间，冷缓存遇 Spotlight 级巨库仍可能极慢。
+- **WS watchdog 复发预案**：若再现冻结/击杀，立即 `sample WindowServer` 主线程定位递归点（A5F15C7F 定性：忙死非锁死，栈尾三帧递归循环 ×15 未定名）。
+- **午夜空闲工况复测**：23:48 boot 空闲 HITCH-SUM gpu 等待 ~12 ms/present、cmd.draw ~43k/s（昨日健康同工况 0.99 ms / 10-12k/s）——疑似锁屏/动态壁纸渲染工况不同，待实际使用 + 拖动测试同工况复测定性。
 - **MPS 管线编译 SIGABRT**（Spotlight/mediaanalysisd）：0.1.8 插件/翻译器独立问题，未修。
 - **phase 5 + txn_early + 新 Mesa 的最终稳态对比测量**（需要与 12-30 的 73.5 同桌面状态对照）。
 - **设置面板热启动 5 s** 专项（ExtensionKit）。
 - **Spotlight 映射 7 个 1 GB mesa-shared-state ROM 表**：缓存膨胀疑点，待评估。
-- **txnwatch 自恢复监控**：重启后未重装（launchctl submit 不持久），下次需要 sudo 时捎带。
+- **txnwatch 自恢复监控**：原脚本只存 /tmp 已丢失、无副本。它防的 txn_early 挂死已在 driver 根治，OS watchdog 本就自动拉起 WS；如需最小自恢复监控需重新定义，不盲目重建。
 
 ## 回滚手册
 
