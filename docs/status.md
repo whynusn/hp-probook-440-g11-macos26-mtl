@@ -52,6 +52,18 @@ blackrion 0.1.8 MTL 栈 + p5 别名直渲 + txn_early（修复版）+ **12-31 �
 - 翻译器 result_id 修复（3d2155d）已验证但已回滚下机：150k 行 27.74s→15.55s（1.78×），2303 测试零回归；后台翻译线程 16 MB NSThread 栈（GCD 512KB 在 15k 链式块爆栈）。上机后出现台前调度高频闪烁（因果未证实），止损回滚旧版（闪烁版存 .bak-1231-broken）。重部署前置：aircache 真实巨输入（37MB .ll）新旧差分校验 + 闪烁场景复测。parse 侧平方级（split_source_body_blocks 每块重建类型表）仍未修。
 - 设置面板热启动 5 s = 独立的 ExtensionKit 问题，待专项排查。
 
+## 01-01 凌晨轮（闪烁两步验证 + P5=0 实验 + 卡顿定性）
+
+- **闪烁行为学（用户观察）**：掠过程序坞闪、空闲高频闪、拖动窗口瞬间止闪并维持一段时间；闪烁内容 = 完整旧帧（用户认可「旧帧」定性）。
+- **频率假设排除（有传感器级证据）**：`debug.intelxe.freq_manual=2200` 钉死后闪烁依旧。注意 `debug.intelxe.freq` 读数（2850）不可信、钉死后也不动；真读数在 `debug.intelxe.sensors`（act/req/RP0/RPn）。
+- **错帧排除为闪烁根源**：async_no_wait=1 时 flips=vbl_due=59.8/s（全部挂上 vblank 截止）但 vbl_miss 率 ~86%——错帧是流畅度问题的引擎（单帧合成 ~13ms > 8.3ms/120Hz 预算），不是闪烁根源（闪烁依旧）。
+- **PSR 正式排除**：`debug.intelxefb_psr` oid 不存在（sysctl 全枚举无 intelxefb 系键）——PSR 从未启用；tune.sh 对不存在 oid 的写是静默跳过，不报错。
+- **头号嫌犯 = p5，已部署实验**：系统卷驱动二进制 strings 钉死说明串 `p5: composites render into the scan-out buffer (NVMTL_P5=1)`——合成直接画进面板正在扫描的同一缓冲，旧状态被扫到 = 完整旧帧闪现；拖动时重画风暴瞬间盖掉旧状态 = 止闪。已按回滚手册将 conf `NVMTL_P5 1→0`（.bak-p5exp 备份），01:31 boot 验证：p5 接管横幅消失、taint 修复版驱动原位（10292ba2）、performance 档自动恢复、翻转器为回滚版。**闪烁判决待用户回报**。注意 phase-4 标记层照常运行（p4_marks ~100/s，census 仍报 scan-out buffer only）——P5=0 关的是「合成入扫描缓冲」，不是 phase-4。
+- **点击巨慢定性（Safari/Clash Verge；Firefox 秒开 → 网络排除）**：gt_reset=0、job 超时 0、驱逐 0——无崩溃无重置；卡住窗口 GPU 58→96% 满载爬升、memalloc 685→1556/5s——首次点击触发全量重建风暴，被 ~13ms/帧合成速度拉长到几十秒，热状态后秒回。根 = 合成单帧成本，与 90fps 目标同根。
+- **空闲翻转画像**：空闲 flips 70-116/s；mode0 下翻转无 vblank 截止对齐（vbl_due 仅 ~54/s）；Capy 应用自身是最大 churn 源（其 GPU 进程 56% CPU + WS 43%）——今后测量必须考虑该污染。
+- **txn_early 持久化缺口实锤**：01:31 重启后 =0；LaunchDaemons/LaunchAgents（含二进制 plist plutil 全查）与 xetune-boot.sh 均无此键——aa3a145「enabled+persisted」的持久化未落地（或随 /tmp txnwatch 一起丢了）。已补 xetune-boot.sh（boot 守候 kext 就绪后 `debug.nmxaccel_txn_early=1`）+ 立即重置 1。
+- **日志保全**：/tmp/nvmtl.log 每轮 cp 到 ~/.capy/work/nvmtl-<boot>-<时刻>.log（本轮 nvmtl-2348boot-0119.log 5008 行）。
+
 ## 未完成与观察项
 
 - **台前调度/WPS 闪烁判决**：回滚 + taint 修复双生效后的用户目验（只有人眼能判）。
