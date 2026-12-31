@@ -266,3 +266,19 @@ presentcost2 的 `txn_early`（事务在 flip arm 时完成，不等上屏）是
 **剩余瓶颈的诚实定位**：present 循环 ≈ CA 编码（~8-10 ms，Apple 侧，占 WS CPU ~75%）+ present/mark（~3-4 ms，已优化到位）。73/s 的上限来自 CA 编码吞吐；本机还能动的：翻译器状态发射（~4%）+ Mesa 每 draw（~4%）≈ 73 → ~78-80。90 fps 稳定需要 CA 编码成本实质下降（Apple 侧）——设置面板热启动 5 s 是独立的 ExtensionKit 生成问题，另行排查。
 
 > 未完成的线头（网络/蓝牙/亮度等杂项与共享缓存评估）见 [`status.md`](status.md) 的「未完成与观察项」。
+
+## 12-31：全新工具链基线 + 三个真相
+
+**Mesa 工具链重建与基线部署**。原构建环境（mesa 源码、LLVM/clang、cmake、meson、Python 3.10+、pkg-config）在机器重置时全部丢失，12-31 用校园网 + clash 代理（节点换到快节点后 1.5 MB/s）重建：ycm-core 的 x86_64-apple-darwin LLVM 23.1.7（876 MB，SHA 校验）+ SPIRV-Tools 4.370 + SPIRV-LLVM-Translator v23.1.4 + libclc（vulkan triple，llvm-ar 替换 + strip-convergence-intrinsics 补丁）+ pkgconf + uv/Python 3.12。基线 dylib（prod9 完整配置，58a7fa9b）构建 + 双副本部署 + vk_smoke/mtl_smoke 全过。A/B：拖动 68.4 vs prod9 的 73.5 flips/s（差值在拖动手法噪声内、空窗 0%），判定**与 prod9 持平**。关键验证：LLVM -O2 流水线里 hot-cold splitting 不跑（Apple clang 才默认开），-mllvm -hot-cold-split=false 作为显式保险进 configure.sh。
+
+**三个真相（各花了一次 A/B 才确认）**：
+
+1. **fetch 屏障不是主瓶颈**（CSAG-3 的 A/B）：关 fetch（NVMTL_FBFETCH_WS=0）GPU 时间几乎不变（开窗 10.3 vs 9.1 ms/submit，draw 7 倍差但 GPU 一样），且黑块复现（桌面角落周期性闪黑、Dock 掠过闪烁——与 B580 [[color(n)]] 读零同源）。排除。瓶颈钉死：GPU 合成本体 ~10 ms/submit + WS 单核 CPU + memalloc 高频分配。
+2. **NVMTL_BG_XLATE=0（按需同步翻译）是全天候毒药**：它消掉了开机 9 线程翻译风暴（mediaanalysisd 4:48 烧 4:24 CPU），但把 WebKit GPU 这类重度进程变成"每碰新 shader 函数同步卡 13-22 ms"——空闲 53→24 flips。风暴是分钟级、这个是全天候。已撤。
+3. **raw VkDeviceMemory 池化在 imported-pages 模型不安全**：staging 内存的页在分配后被内核 import 进 IOSurface（"surface upload (imported pages)"路径），池化复用让新 surface 拿到带着死 surface 页绑定的 memory——gpu/submit 7.6→29.4 ms（4 倍）。已撤（代码保留为 NVMTL_MEM_POOL=1 opt-in）。安全池化层 = heap-texture 池（驱动已有且工作正常）或 Mesa allocator 内部。
+
+**第三个真相才是当天真正的元凶**：下午 WS 加载了某个"无法归因 GPU 写"的 compute kernel（argument buffer/指针写），fetchorder 正确性保护把全进程 fetch 绘制退回**逐三角拆分**——draw 从每帧 ~1 千爆到 ~1.2 万（12 倍）、屏障 1:1 同步涨、gpu/submit 7.6→10.6 ms、整机空闲 53→24-40 flips。会话级粘性，注销重登即恢复（17:05 验证：空闲 64 flips、gpu/submit 0.99 ms）。教训：下午两轮"撤销"（池、BG_XLATE）都在追非主因——正确顺序应是先看 HITCH-SUM 的 cmd.draw 绝对数（一杆见分晓的指标：57k→454k/5s 一眼定位到拆分）。诊断版插件（fo_vhash：taint 时打印 pipeline 模块指纹）已编好未部署，下次触发时定位元凶库，再决定修 cs_reach 归因还是白名单。
+
+**翻译器 O(n²) 复现与定位**（Rust 工具链 USTC 镜像装回）：Spotlight 的 18 MB default.metallib（1837 函数）卡死 55 min 的采样实锤 = split_source_body_blocks 每块重建类型表 + 发射器 result_id 每次 resolve_type+深克隆+rehash。合成复现：150k 行单块 = 17.3 s（~115 µs/行）；15k 链式块直接爆栈（第二个健壮性 bug）。修复设计已有，实施排下次。
+
+> 未完成的线头见 [`status.md`](status.md) 的「未完成与观察项」。

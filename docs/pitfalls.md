@@ -75,4 +75,6 @@
 | sparse textures | 测试全过但真实负载翻车（图标重建循环），收益未知代价明确 |
 | WindowServer descriptor-buffer 模型 | `anv_AllocateDescriptorSets` 只占 0.7%，重启 WS 会结束 GUI 会话 |
 | CASyncFix | 实测负优化 |
-| txn_early=1 | 挂死 WS |
+| ~~txn_early=1~~ | ✅ 翻案（12-30）：挂死根因已修（槽位 busy 保持到 flip 落地），现 =1 稳定运行 |
+| raw VkDeviceMemory 池化（12-31） | staging 内存的页在分配后被内核 import 到 IOSurface，池化复用让新 surface 拿到带死 surface 页绑定的 memory：gpu/submit 7.6→29.4 ms（4 倍）。安全池化只在 heap-texture 层或 Mesa allocator 内 |
+| NVMTL_BG_XLATE=0（12-31） | 后台投机翻译改按需同步：WebKit 等重度 Metal 进程持续卡 13-22 ms/新 shader 函数，空闲 53→24 flips；开机风暴是分钟级、这个是全天候 → 不值得 |

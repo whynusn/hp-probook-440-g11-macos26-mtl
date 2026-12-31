@@ -1,10 +1,10 @@
 # 当前状态快照
 
-> 最后更新：2026-12-30 晚。完整历程见 [`journey.md`](journey.md)，旋钮细节见 [`diagnostics.md`](diagnostics.md)。
+> 最后更新：2026-12-31 17:00。完整历程见 [`journey.md`](journey.md)，旋钮细节见 [`diagnostics.md`](diagnostics.md)。
 
 ## 一句话
 
-blackrion 0.1.8 MTL 栈 + 四刀优化 + **phase 5（别名直渲，A/B 判决保留：拖动 flips 52.5 vs 35.2）** + **async_no_wait=1**（12-30 晚开，live sysctl，等组合配置复测）日常运行中。核心目标：稳定 90 fps / 90% 原生，冲 110+ fps。
+blackrion 0.1.8 MTL 栈 + p5 别名直渲 + txn_early（修复版）+ **12-31 全新 Mesa 工具链基线（LLVM 23.1.7 构建，A/B 与 prod9 持平：拖动 68.4 vs 73.5 flips/s，空窗 0%）** 日常运行中。核心目标：稳定 90 fps / 90% 原生，冲 110+ fps。
 
 ## 当前驱动栈（12-28 21:09 起）
 
@@ -20,7 +20,7 @@ blackrion 0.1.8 MTL 栈 + 四刀优化 + **phase 5（别名直渲，A/B 判决�
 
 ## 生效的旋钮
 
-- **`nvrm610.conf`**（`/Library/GPUBundles/nvmtl/`）：`INTELXEDEC_DIRECT=all`、`NVMTL_ICB_DGC=1`、`NVMTL_HITCH_MS=1`、`NVMTL_P5=1`（A/B 判决保留）。已移除：`NVMTL_SPARSE_*`（翻车）。
+- **`nvrm610.conf`**（`/Library/GPUBundles/nvmtl/`）：`INTELXEDEC_DIRECT=all`、`NVMTL_ICB_DGC=1`、`NVMTL_HITCH_MS=1`、`NVMTL_P5=1`（A/B 判决保留）、`NVMTL_MEM_POOL=0`（12-31 判决：raw VkDeviceMemory 池化在 imported-pages 模型不安全，见 pitfalls）。已移除：`NVMTL_SPARSE_*`（翻车）、`NVMTL_BG_XLATE=0`（12-31 判决：按需同步翻译让 WebKit 等重度进程持续卡顿，空闲 53→24 flips）。
 - **LaunchAgent**：`ANV_UFENCE=1`（ANV 直读环境变量）。
 - **`tune.sh`**（LaunchDaemon 每 120 s 重设）：按 `IntelXePower` profile 三档（默认 `cool`）；固定项含 `irq_wake=1`、`sync_spin_us=200`、`intelxefb_flip_first=1`、**`nmxaccel_async_no_wait=1`**（12-30 新增）。
 - **NVRAM**：`intelxe-irqfilter=1`。
@@ -45,16 +45,22 @@ blackrion 0.1.8 MTL 栈 + 四刀优化 + **phase 5（别名直渲，A/B 判决�
 
 ## 下一步（核心目标：稳定 90 fps，冲 110+）
 
-坏帧修复 + txn_early 修复后拖动实测 **73-73.5 flips/s**（今晚起点 35.2），空窗 -80%→5%，0 丢帧。**剩余瓶颈 = CA 编码吞吐（Apple 侧，WS CPU ~75%）**；本机可动空间：翻译器状态发射 ~4% + Mesa 每 draw ~4% ≈ 73 → ~78-80。设置面板热启动 5 s = 独立的 ExtensionKit 问题，待专项排查。
+12-31 主线索更新：
+- **fetchorder taint（12-31 下午定位的主回归源）**：WS 会话中出现"无法归因 GPU 写"的 compute kernel 时，全进程 fetch 绘制退回逐三角拆分（draw/屏障 ~12 倍，gpu/submit 7.6→10.6 ms，空闲 53→24-40 flips）。**会话级粘性**——注销重登即恢复（17:05 验证：空闲 64 flips、gpu/submit 0.99 ms）。诊断版插件已编好未部署（下次自然重启捎带），触发时打印 pipeline 指纹，再决定修 cs_reach 归因还是按 pipeline 白名单。
+- **memalloc 高频分配（池化撤后的正确解法）**：空闲 55 次/s 的 staging image 分配（0.3-0.9 ms/次，占墙钟 5-12%）。安全做法在 **heap-texture 池层**（驱动已有该层且工作正常："15 placed new, 1 recycled, 10 parked"），或 Mesa 侧 anv_allocator 的系统内存 suballocation——不动 raw VkDeviceMemory。
+- **fetch A/B 判决（CSAG-3）**：fetch 屏障不是主瓶颈（关掉 GPU 时间不变、且黑块复现），**排除**。瓶颈钉死在：GPU 合成本体 ~10 ms/submit + WS 单核 CPU + memalloc 高频分配。
+- 翻译器 O(n²)：合成复现完成（150k 行单块 = 17.3 s，~115 µs/行；15k 链式块爆栈），修复设计已有（跨块共享类型环境 + result_id 免 resolve/clone），Rust 工具链就绪（USTC 镜像），下次做。
+- 设置面板热启动 5 s = 独立的 ExtensionKit 问题，待专项排查。
 
 ## 未完成与观察项
 
+- **fetchorder taint 元凶定位**：诊断版插件（fo_vhash 日志）已编译未部署，下次自然重启捎带；触发后定位是哪个库的 compute kernel，修 cs_reach 或加白名单。
+- **翻译器 O(n²) 修复**：复现 + 剖析完成（emit 侧 result_id 每次 resolve_type+深克隆 + rehash churn；parse 侧 split_source_body_blocks 每块重建类型表；15k 链式块爆栈），修复实施待做（~1-2 h）。
 - **MPS 管线编译 SIGABRT**（Spotlight/mediaanalysisd）：0.1.8 插件/翻译器独立问题，未修。
-- **`iconservicesagent` 偶发 100% CPU**：已根治主循环（sparse），偶发生成峰值观察中。
-- **翻译器状态发射优化**：`vk_dynamic_graphics_state_copy` / `anv_cmd_buffer_bind_shaders` / `emit_pipe_control` 合计 ~4% WS CPU，Mesa 侧改动大，暂缓。
-- **phase 5 部署后的最终稳态对比测量**（zero=0 的手动切换窗口被空闲稀释过，重启后连同 p5 一起测）。
-- **杂项（仓库外工具，状态记录用）**：bluetoothd 磁盘补丁（已做，ad-hoc 重签必须记得）；亮度 agent v3（体感待确认）；有线网 en0 无载波、USB 共享网络、WiFi 热点 WPA2（待用户操作排查）。
-- **SharedCacheWire 禁用后的功能缺口评估**：未做。
+- **phase 5 + txn_early + 新 Mesa 的最终稳态对比测量**（需要与 12-30 的 73.5 同桌面状态对照）。
+- **设置面板热启动 5 s** 专项（ExtensionKit）。
+- **Spotlight 映射 7 个 1 GB mesa-shared-state ROM 表**：缓存膨胀疑点，待评估。
+- **txnwatch 自恢复监控**：重启后未重装（launchctl submit 不持久），下次需要 sudo 时捎带。
 
 ## 回滚手册
 
