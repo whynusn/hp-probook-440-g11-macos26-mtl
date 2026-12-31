@@ -63,6 +63,10 @@ blackrion 0.1.8 MTL 栈 + p5 别名直渲 + txn_early（修复版）+ **12-31 �
 - **空闲翻转画像**：空闲 flips 70-116/s；mode0 下翻转无 vblank 截止对齐（vbl_due 仅 ~54/s）；Capy 应用自身是最大 churn 源（其 GPU 进程 56% CPU + WS 43%）——今后测量必须考虑该污染。
 - **txn_early 持久化缺口实锤**：01:31 重启后 =0；LaunchDaemons/LaunchAgents（含二进制 plist plutil 全查）与 xetune-boot.sh 均无此键——aa3a145「enabled+persisted」的持久化未落地（或随 /tmp txnwatch 一起丢了）。已补 xetune-boot.sh（boot 守候 kext 就绪后 `debug.nmxaccel_txn_early=1`）+ 立即重置 1。
 - **日志保全**：/tmp/nvmtl.log 每轮 cp 到 ~/.capy/work/nvmtl-<boot>-<时刻>.log（本轮 nvmtl-2348boot-0119.log 5008 行）。
+- **优化备料（13ms 合成战役的源码定位）**：全部源码在手——kext 的 flip/scan-out 机制在 `nullmoth/kexts/NVRM/accel/nvrm-accel.cpp`（nmxaccel_flips 计数点 = "frames flipped to (PLANE_SURFLIVE showed their scan-out buffer)"）；插件的发布/折叠/池化在 `nvmtl_vk.c` + `NVMTLEventSync.m`。三个具体结论：
+  1. **MEM_POOL=1 简单池化已被源码注释证伪**（nvmtl_vk.c nvh_pool_enabled）：staging 内存分配后才被 import 进 IOSurface，池化的 handle 回收时带着死 surface 的内核页绑定，实测 per-submit GPU 时间 4×——所以 conf 里 MEM_POOL=0 是对的，不是遗留错误。安全池化需要 take 时强制重绑或在 IOSurface/纹理层池化，待设计。
+  2. **发布路径自带乱序检测且零命中**：`nvmtl_surface_out_order`（NVMTLEventSync.m）统计 staleout（发布了已被更新的写）与 outoforder（旧像素覆盖新像素）——闪烁时代（P5=1、HITCH_MS=1 在位）两个计数全程为 0，折叠/发布路径没发过旧内容。旧帧来源仍是 p5 的「直写扫描缓冲 vs 面板扫描」竞态，P5=0 的 folded copy 路径按栅栏走是干净的。
+  3. **P5=0 的代价实锤**：每帧多一次整屏 folded copy（代码路径 `g_scanout_copies`；P5=1 时 `g_p5_frames` 直写免拷贝）。治本候选 = **p5 双缓冲**：渲染进非显示的 scan-out 缓冲 + vblank 换页（kext 侧已有 2-3 个 scan-out 缓冲与 flip 机制），无拷贝也无竞态。ANV 侧每-draw 屏障（~13 万/5s）在 Mesa genX 层，改动面大，单独评估。
 
 ## 未完成与观察项
 
